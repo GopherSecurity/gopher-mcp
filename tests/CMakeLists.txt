@@ -2470,6 +2470,16 @@ target_link_libraries(test_mcp_server_connection_lifecycle
 )
 add_test(NAME McpServerConnectionLifecycleTest COMMAND test_mcp_server_connection_lifecycle)
 
+add_executable(test_mcp_server_teardown integration/test_mcp_server_teardown.cc)
+target_link_libraries(test_mcp_server_teardown
+    gopher-mcp
+    gopher-mcp-event
+    gtest
+    gtest_main
+    Threads::Threads
+)
+add_test(NAME McpServerTeardownTest COMMAND test_mcp_server_teardown)
+
 add_executable(test_http_sse_filter_chain_mode filter/test_http_sse_filter_chain_mode.cc)
 target_link_libraries(test_http_sse_filter_chain_mode
     gopher-mcp
