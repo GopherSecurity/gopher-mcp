@@ -59,6 +59,7 @@ add_executable(test_listen_registry server/test_listen_registry.cc)
 add_executable(test_event_loop event/test_event_loop.cc)
 add_executable(test_timer_lifetime event/test_timer_lifetime.cc)
 add_executable(test_deferred_delete_ordering event/test_deferred_delete_ordering.cc)
+add_executable(test_dispatcher_teardown event/test_dispatcher_teardown.cc)
 
 # Network tests
 add_executable(test_io_socket_handle network/test_io_socket_handle.cc)
@@ -574,6 +575,14 @@ target_link_libraries(test_event_loop
 )
 
 target_link_libraries(test_timer_lifetime
+    gopher-mcp-event
+    gopher-mcp
+    gtest
+    gtest_main
+    Threads::Threads
+)
+
+target_link_libraries(test_dispatcher_teardown
     gopher-mcp-event
     gopher-mcp
     gtest
@@ -1771,6 +1780,7 @@ add_test(NAME ListenRegistryTest COMMAND test_listen_registry)
 add_test(NAME EventLoopTest COMMAND test_event_loop)
 add_test(NAME TimerLifetimeTest COMMAND test_timer_lifetime)
 add_test(NAME DeferredDeleteOrderingTest COMMAND test_deferred_delete_ordering)
+add_test(NAME DispatcherTeardownTest COMMAND test_dispatcher_teardown)
 
 # Network tests
 add_test(NAME IoSocketHandleTest COMMAND test_io_socket_handle)

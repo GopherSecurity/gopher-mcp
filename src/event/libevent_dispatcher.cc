@@ -128,6 +128,13 @@ LibeventDispatcher::LibeventDispatcher(const std::string& name) : name_(name) {
 LibeventDispatcher::~LibeventDispatcher() {
   shutdown();
 
+  // Release the members that own libevent events while base_ is still alive.
+  // Left to member destruction they would outlive event_base_free below, and
+  // freeing an event reads its base. The loop has stopped by now, so the
+  // watchdog is released here whichever thread destroys the dispatcher.
+  deferred_delete_cb_.reset();
+  watchdog_registration_.reset();
+
   if (wakeup_event_) {
     event_free(wakeup_event_);
   }
