@@ -37,18 +37,8 @@ namespace {
 
 using namespace std::chrono_literals;
 
-// The server-side stdio chain uses length-prefixed framing (4-byte
-// big-endian), the same framing McpConnectionManager defaults to.
-std::string frame(const std::string& json) {
-  std::string framed;
-  uint32_t len = static_cast<uint32_t>(json.size());
-  framed.push_back(static_cast<char>((len >> 24) & 0xff));
-  framed.push_back(static_cast<char>((len >> 16) & 0xff));
-  framed.push_back(static_cast<char>((len >> 8) & 0xff));
-  framed.push_back(static_cast<char>(len & 0xff));
-  framed += json;
-  return framed;
-}
+// MCP stdio is newline-delimited: one JSON-RPC message per line.
+std::string frame(const std::string& json) { return json + "\n"; }
 
 class StdioServerPushTest : public ::testing::Test {
  protected:
@@ -106,9 +96,8 @@ class StdioServerPushTest : public ::testing::Test {
            static_cast<ssize_t>(bytes.size());
   }
 
-  // Accumulate framed bytes from the server until the payload of some
-  // frame contains `needle` or the budget elapses. Returns everything
-  // read (frames included) for diagnostics.
+  // Accumulate bytes from the server until they contain `needle` or the
+  // budget elapses. Returns everything read, for diagnostics.
   std::string readUntilContains(const std::string& needle,
                                 std::chrono::milliseconds budget) {
     std::string received;
@@ -162,6 +151,25 @@ TEST_F(StdioServerPushTest, ResourceUpdateReachesStdioSubscriber) {
          "no push channel. Received instead: "
       << pushed;
   EXPECT_NE(pushed.find(kUri), std::string::npos);
+}
+
+// A client that follows the MCP stdio transport writes its initialize as
+// one line and must be answered with one line: JSON from the first byte,
+// ended by a newline, with no length prefix in front of it.
+TEST_F(StdioServerPushTest, NewlineDelimitedInitializeIsAnsweredWithALine) {
+  ASSERT_TRUE(writeToServer(frame(
+      R"({"jsonrpc":"2.0","id":7,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"stdio-test","version":"0"}}})")));
+
+  std::string reply = readUntilContains("\n", 5s);
+  ASSERT_FALSE(reply.empty()) << "initialize was never answered on stdio";
+  EXPECT_EQ(reply.front(), '{')
+      << "reply does not start with JSON: " << reply.substr(0, 16);
+  const auto end = reply.find('\n');
+  ASSERT_NE(end, std::string::npos);
+  const std::string line = reply.substr(0, end);
+  EXPECT_NE(line.find("\"id\":7"), std::string::npos) << line;
+  EXPECT_NE(line.find("\"result\""), std::string::npos) << line;
+  EXPECT_EQ(line.find('\n'), std::string::npos);
 }
 
 }  // namespace

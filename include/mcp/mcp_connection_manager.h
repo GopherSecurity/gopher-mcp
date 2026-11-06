@@ -47,8 +47,9 @@ struct McpConnectionConfig {
   uint32_t buffer_limit{1024 * 1024};  // 1MB default
   std::chrono::milliseconds connection_timeout{30000};
 
-  // Message framing
-  bool use_message_framing{true};  // Add message length prefix
+  // Message framing. MCP stdio is newline-delimited JSON, one message per
+  // line; true switches to a non-standard 4-byte big-endian length prefix.
+  bool use_message_framing{false};
 
   // Protocol detection
   bool use_protocol_detection{false};  // Enable automatic protocol detection

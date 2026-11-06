@@ -34,12 +34,13 @@ class StdioFilterChainFactory : public network::FilterChainFactory {
    * @param dispatcher Event dispatcher for async operations
    * @param message_callbacks MCP message callbacks for handling messages
    * @param is_server True for server mode, false for client mode
-   * @param use_framing Whether to use length-prefixed framing
+   * @param use_framing Whether to use length-prefixed framing instead of
+   *        MCP's newline-delimited messages
    */
   StdioFilterChainFactory(event::Dispatcher& dispatcher,
                           McpProtocolCallbacks& message_callbacks,
                           bool is_server,
-                          bool use_framing = true)
+                          bool use_framing = false)
       : dispatcher_(dispatcher),
         message_callbacks_(message_callbacks),
         is_server_(is_server),

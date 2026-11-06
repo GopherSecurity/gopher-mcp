@@ -3289,7 +3289,7 @@ McpConnectionConfig McpClient::createConnectionConfig(TransportType transport) {
   // Set common configuration
   config.buffer_limit = 1024 * 1024;  // 1MB
   config.connection_timeout = config_.request_timeout;
-  config.use_message_framing = true;
+  config.use_message_framing = false;  // MCP stdio: one message per line
   config.use_protocol_detection = false;
 
   // Set transport-specific configuration

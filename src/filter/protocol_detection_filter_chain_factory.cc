@@ -167,7 +167,7 @@ void ProtocolDetectionFilterChainFactory::onProtocolDetected(
       if (enable_native_mcp_) {
         // Create native MCP filter chain
         auto stdio_factory = std::make_shared<StdioFilterChainFactory>(
-            dispatcher_, callbacks_, is_server_, true);
+            dispatcher_, callbacks_, is_server_, false);
 
         // Add MCP filters after detection filter
         // Note: Similar to above, would need FilterManager enhancement
