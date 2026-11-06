@@ -530,10 +530,30 @@ JsonValue JsonValue::object() {
   return val;
 }
 
+// Out-of-line definition for C++14, where binding the constant to a
+// reference needs one.
+constexpr int JsonValue::kMaxNestingDepth;
+
 JsonValue JsonValue::parse(const std::string& json_str) {
+  // nlohmann's parser is iterative and takes any depth, but what is done with
+  // the value afterwards (dump, copy, compare) recurses once per level. Refuse
+  // excessive nesting here, while parsing, before anything recursive runs.
+  // The callback's depth is the number of containers already open, so the
+  // container starting now sits at depth + 1.
+  const auto limit_depth = [](int depth, nlohmann::json::parse_event_t event,
+                              nlohmann::json&) {
+    if ((event == nlohmann::json::parse_event_t::object_start ||
+         event == nlohmann::json::parse_event_t::array_start) &&
+        depth >= kMaxNestingDepth) {
+      throw JsonException("Parse error: nesting deeper than " +
+                          std::to_string(kMaxNestingDepth) + " levels");
+    }
+    return true;
+  };
+
   try {
     JsonValue val;
-    val.impl_->json_ = nlohmann::json::parse(json_str);
+    val.impl_->json_ = nlohmann::json::parse(json_str, limit_depth);
     return val;
   } catch (const nlohmann::json::parse_error& e) {
     throw JsonException("Parse error: " + std::string(e.what()));

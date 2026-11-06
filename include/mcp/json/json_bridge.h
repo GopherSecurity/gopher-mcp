@@ -120,6 +120,17 @@ class JsonValue {
   static JsonValue null();
   static JsonValue array();
   static JsonValue object();
+
+  // Deepest nesting of arrays and objects parse() accepts. Serialising,
+  // copying and comparing a value recurse once per level, so a document
+  // nested deeper than any MCP message needs could exhaust the stack later.
+  static constexpr int kMaxNestingDepth = 128;
+
+  /**
+   * Parse a JSON document
+   * @throws JsonException if the text is not valid JSON or nests arrays and
+   *         objects deeper than kMaxNestingDepth
+   */
   static JsonValue parse(const std::string& json_str);
 
   // Friend function for implementation access
