@@ -3,6 +3,8 @@
 
 #include "mcp/json/json_bridge.h"
 
+#include <cstdint>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <unordered_map>
@@ -137,6 +139,23 @@ static inline nlohmann::json& access_json(
     std::unique_ptr<JsonValueImpl>& impl) {
   return impl->json_ref_ ? *impl->json_ref_ : impl->json_;
 }
+
+// Whether a number can be read as an integer of type T without wrapping.
+// nlohmann's get<T>() narrows silently: a request id of 2^32 + 1 read as int
+// is 1. Floats keep their existing conversion.
+template <typename T>
+static bool integerFits(const nlohmann::json& j) {
+  if (j.is_number_unsigned()) {
+    return j.get<uint64_t>() <=
+           static_cast<uint64_t>(std::numeric_limits<T>::max());
+  }
+  if (j.is_number_integer()) {
+    const int64_t value = j.get<int64_t>();
+    return value >= static_cast<int64_t>(std::numeric_limits<T>::min()) &&
+           value <= static_cast<int64_t>(std::numeric_limits<T>::max());
+  }
+  return true;
+}
 // Allow access from const methods when we need a mutable reference (for
 // caching/indexing semantics
 static inline nlohmann::json& access_json(
@@ -208,12 +227,18 @@ int JsonValue::getInt() const {
   if (!isInteger() && !isFloat()) {
     throw JsonException("Value is not a number");
   }
+  if (!integerFits<int>(access_json_const(impl_))) {
+    throw JsonException("Integer out of range for int");
+  }
   return access_json_const(impl_).get<int>();
 }
 
 int64_t JsonValue::getInt64() const {
   if (!isInteger() && !isFloat()) {
     throw JsonException("Value is not a number");
+  }
+  if (!integerFits<int64_t>(access_json_const(impl_))) {
+    throw JsonException("Integer out of range for int64");
   }
   return access_json_const(impl_).get<int64_t>();
 }
@@ -238,13 +263,17 @@ bool JsonValue::getBool(bool defaultValue) const {
 }
 
 int JsonValue::getInt(int defaultValue) const {
-  return (isInteger() || isFloat()) ? access_json_const(impl_).get<int>()
-                                    : defaultValue;
+  return (isInteger() || isFloat()) &&
+                 integerFits<int>(access_json_const(impl_))
+             ? access_json_const(impl_).get<int>()
+             : defaultValue;
 }
 
 int64_t JsonValue::getInt64(int64_t defaultValue) const {
-  return (isInteger() || isFloat()) ? access_json_const(impl_).get<int64_t>()
-                                    : defaultValue;
+  return (isInteger() || isFloat()) &&
+                 integerFits<int64_t>(access_json_const(impl_))
+             ? access_json_const(impl_).get<int64_t>()
+             : defaultValue;
 }
 
 double JsonValue::getFloat(double defaultValue) const {

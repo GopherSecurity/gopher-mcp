@@ -63,14 +63,16 @@ class JsonValue {
   // Emptiness check for containers and strings; null is empty
   bool empty() const;
 
-  // Value getters (throw if wrong type)
+  // Value getters (throw if wrong type). getInt and getInt64 also throw for
+  // an integer outside the range of the type returned, rather than wrapping.
   bool getBool() const;
   int getInt() const;
   int64_t getInt64() const;
   double getFloat() const;
   std::string getString() const;
 
-  // Safe value getters with defaults
+  // Safe value getters with defaults; the default also stands in for an
+  // integer outside the range of the type returned
   bool getBool(bool defaultValue) const;
   int getInt(int defaultValue) const;
   int64_t getInt64(int64_t defaultValue) const;
