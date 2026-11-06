@@ -2511,6 +2511,16 @@ target_link_libraries(test_mcp_server_teardown
 )
 add_test(NAME McpServerTeardownTest COMMAND test_mcp_server_teardown)
 
+add_executable(test_mcp_server_deep_nesting integration/test_mcp_server_deep_nesting.cc)
+target_link_libraries(test_mcp_server_deep_nesting
+    gopher-mcp
+    gopher-mcp-event
+    gtest
+    gtest_main
+    Threads::Threads
+)
+add_test(NAME McpServerDeepNestingTest COMMAND test_mcp_server_deep_nesting)
+
 add_executable(test_http_sse_filter_chain_mode filter/test_http_sse_filter_chain_mode.cc)
 target_link_libraries(test_http_sse_filter_chain_mode
     gopher-mcp
