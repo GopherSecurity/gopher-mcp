@@ -331,6 +331,133 @@ TEST_F(JsonRpcProtocolFilterTest, MessageFraming) {
   EXPECT_EQ(network::FilterStatus::Continue, status);
 }
 
+// A 4-byte big-endian length prefix.
+std::string lengthPrefix(uint32_t length) {
+  std::string prefix;
+  prefix.push_back(static_cast<char>((length >> 24) & 0xff));
+  prefix.push_back(static_cast<char>((length >> 16) & 0xff));
+  prefix.push_back(static_cast<char>((length >> 8) & 0xff));
+  prefix.push_back(static_cast<char>(length & 0xff));
+  return prefix;
+}
+
+const char kRequestJson[] = R"({"jsonrpc":"2.0","id":1,"method":"test"})";
+
+/**
+ * A prefix of FF FF FF FC must not wrap 4 + length to 0: before the length
+ * was checked in size_t, the loop took the message, consumed nothing and
+ * took it again forever. It is refused as too large instead.
+ */
+TEST_F(JsonRpcProtocolFilterTest, FramedLengthNearTwoToThe32IsRefused) {
+  executeInDispatcher([this]() { filter_->setUseFraming(true); });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).WillOnce([](const Error& error) {
+    EXPECT_EQ(jsonrpc::INVALID_REQUEST, error.code);
+  });
+
+  auto status = processData(lengthPrefix(0xFFFFFFFCu) + kRequestJson);
+  EXPECT_EQ(network::FilterStatus::StopIteration, status);
+}
+
+/**
+ * A frame announcing more than the limit is refused on its prefix, and the
+ * filter takes nothing more from the connection afterwards.
+ */
+TEST_F(JsonRpcProtocolFilterTest, FramedLengthOverLimitIsRefused) {
+  executeInDispatcher([this]() {
+    filter_->setUseFraming(true);
+    filter_->setMaxMessageSize(1024);
+  });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(1);
+
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(lengthPrefix(1025)));
+  const std::string json = kRequestJson;
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(lengthPrefix(json.size()) + json));
+}
+
+/**
+ * A frame of exactly the limit is still taken.
+ */
+TEST_F(JsonRpcProtocolFilterTest, FramedLengthAtLimitIsAccepted) {
+  const std::string json = kRequestJson;
+  executeInDispatcher([this, &json]() {
+    filter_->setUseFraming(true);
+    filter_->setMaxMessageSize(json.size());
+  });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(1);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(0);
+
+  EXPECT_EQ(network::FilterStatus::Continue,
+            processData(lengthPrefix(json.size()) + json));
+}
+
+/**
+ * A newline-delimited message that grows past the limit without its newline
+ * is refused rather than buffered without end.
+ */
+TEST_F(JsonRpcProtocolFilterTest, UnterminatedLineOverLimitIsRefused) {
+  executeInDispatcher([this]() { filter_->setMaxMessageSize(1024); });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(1);
+
+  EXPECT_EQ(network::FilterStatus::Continue,
+            processData(std::string(1000, 'A')));
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(std::string(100, 'A')));
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(std::string(kRequestJson) + "\n"));
+}
+
+/**
+ * A complete line over the limit, arriving in one read, is refused too.
+ */
+TEST_F(JsonRpcProtocolFilterTest, CompleteLineOverLimitIsRefused) {
+  executeInDispatcher([this]() { filter_->setMaxMessageSize(16); });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(1);
+
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(std::string(kRequestJson) + "\n"));
+}
+
+/**
+ * A whole body delivered at end of stream (an HTTP POST) is held to the
+ * same limit.
+ */
+TEST_F(JsonRpcProtocolFilterTest, EndStreamBodyOverLimitIsRefused) {
+  executeInDispatcher([this]() { filter_->setMaxMessageSize(16); });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(1);
+
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(kRequestJson, true));
+}
+
+/**
+ * Newline-delimited messages within the limit, several to a read, all
+ * arrive: the limit applies per message, not per read.
+ */
+TEST_F(JsonRpcProtocolFilterTest, LinesWithinLimitAreAccepted) {
+  const std::string json = kRequestJson;
+  executeInDispatcher(
+      [this, &json]() { filter_->setMaxMessageSize(json.size()); });
+
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(3);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(0);
+
+  EXPECT_EQ(network::FilterStatus::Continue,
+            processData(json + "\n" + json + "\n" + json + "\n"));
+}
+
 /**
  * Test partial message handling
  */

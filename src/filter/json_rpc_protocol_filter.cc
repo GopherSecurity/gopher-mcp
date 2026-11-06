@@ -287,6 +287,34 @@ void JsonRpcProtocolFilter::setUseFraming(bool use_framing) {
                    use_framing_ ? "enabled" : "disabled");
 }
 
+void JsonRpcProtocolFilter::setMaxMessageSize(size_t max_message_size) {
+  max_message_size_ = max_message_size;
+}
+
+void JsonRpcProtocolFilter::rejectOversizedMessage(size_t size) {
+  GOPHER_LOG_WARNING(
+      "JSON-RPC message of {} bytes exceeds the {} byte limit; closing the "
+      "connection",
+      size, max_message_size_);
+  oversized_message_rejected_ = true;
+  partial_message_.clear();
+  partial_message_.shrink_to_fit();
+
+  Error error;
+  error.code = jsonrpc::INVALID_REQUEST;
+  error.message = "Message of " + std::to_string(size) +
+                  " bytes exceeds the limit of " +
+                  std::to_string(max_message_size_) + " bytes";
+  protocol_errors_++;
+  handler_.onProtocolError(error);
+
+  // Nothing after an oversized message can be framed reliably, so the
+  // connection cannot be resynchronised.
+  if (write_callbacks_) {
+    write_callbacks_->connection().close(network::ConnectionCloseType::NoFlush);
+  }
+}
+
 void JsonRpcProtocolFilter::initializeReadFilterCallbacks(
     network::ReadFilterCallbacks& callbacks) {
   // Store read callbacks for potential use
@@ -308,6 +336,11 @@ network::FilterStatus JsonRpcProtocolFilter::onData(Buffer& data,
       "JSON-RPC parser received bytes={} end_stream={} partial_before={}",
       data.length(), end_stream ? "true" : "false", partial_message_.size());
 
+  if (oversized_message_rejected_) {
+    data.drain(data.length());
+    return network::FilterStatus::StopIteration;
+  }
+
   // Streamable HTTP POST bodies are complete JSON documents. They may be
   // pretty-printed and contain whitespace newlines, which are not message
   // delimiters in HTTP body mode. Prefer parsing the full end-of-stream body as
@@ -316,6 +349,10 @@ network::FilterStatus JsonRpcProtocolFilter::onData(Buffer& data,
   if (end_stream && !use_framing_) {
     std::string body = partial_message_ + data.toString();
     data.drain(data.length());
+    if (body.size() > max_message_size_) {
+      rejectOversizedMessage(body.size());
+      return network::FilterStatus::StopIteration;
+    }
 
     const auto first = body.find_first_not_of(" \t\r\n");
     const auto last = body.find_last_not_of(" \t\r\n");
@@ -378,6 +415,9 @@ network::FilterStatus JsonRpcProtocolFilter::onData(Buffer& data,
   // Parse JSON-RPC messages from the data buffer
   // This data has already been processed by lower protocol layers (HTTP/SSE)
   parseMessages(data);
+  if (oversized_message_rejected_) {
+    return network::FilterStatus::StopIteration;
+  }
 
   // If end_stream and we have partial data, try to parse it as a complete
   // message This handles HTTP requests where the body doesn't end with a
@@ -396,6 +436,7 @@ network::FilterStatus JsonRpcProtocolFilter::onData(Buffer& data,
 network::FilterStatus JsonRpcProtocolFilter::onNewConnection() {
   // Reset state for new connection
   partial_message_.clear();
+  oversized_message_rejected_ = false;
   requests_received_ = 0;
   responses_received_ = 0;
   notifications_received_ = 0;
@@ -434,14 +475,23 @@ void JsonRpcProtocolFilter::parseMessages(Buffer& buffer) {
       msg_len |= (static_cast<uint8_t>(partial_message_[2]) << 8);
       msg_len |= static_cast<uint8_t>(partial_message_[3]);
 
-      if (partial_message_.length() < 4 + msg_len) {
+      // Refuse the frame on its announced length, before buffering it.
+      if (msg_len > max_message_size_) {
+        rejectOversizedMessage(msg_len);
+        return;
+      }
+
+      // In size_t, so a length near 2^32 cannot wrap the comparison and
+      // make the loop take a message while consuming nothing.
+      const size_t frame_len = 4 + static_cast<size_t>(msg_len);
+      if (partial_message_.length() < frame_len) {
         // Not enough data yet, wait for more
         break;
       }
 
       // Extract complete message
       std::string json_str = partial_message_.substr(4, msg_len);
-      partial_message_.erase(0, 4 + msg_len);
+      partial_message_.erase(0, frame_len);
 
       // Parse the JSON-RPC message
       parseMessage(json_str);
@@ -450,12 +500,21 @@ void JsonRpcProtocolFilter::parseMessages(Buffer& buffer) {
     // Parse newline-delimited JSON
     size_t pos = 0;
     while ((pos = partial_message_.find('\n')) != std::string::npos) {
+      if (pos > max_message_size_) {
+        rejectOversizedMessage(pos);
+        return;
+      }
       std::string line = partial_message_.substr(0, pos);
       partial_message_.erase(0, pos + 1);
 
       if (!line.empty()) {
         parseMessage(line);
       }
+    }
+    // A message still waiting for its newline may not grow past the limit.
+    if (partial_message_.length() > max_message_size_) {
+      rejectOversizedMessage(partial_message_.length());
+      return;
     }
   }
 }

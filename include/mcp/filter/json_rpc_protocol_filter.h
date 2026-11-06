@@ -172,6 +172,21 @@ class JsonRpcProtocolFilter : public network::Filter {
    */
   void setUseFraming(bool use_framing);
 
+  // Largest message the filter accepts, in bytes. Matches the HTTP codec's
+  // body limit so HTTP bodies it lets through are not refused here.
+  static constexpr size_t kDefaultMaxMessageSize = 10 * 1024 * 1024;
+
+  /**
+   * Set the largest message the filter accepts
+   *
+   * A length prefix announcing more, or a newline-delimited message growing
+   * past it, is reported as a protocol error and the connection is closed;
+   * the filter then ignores any further input.
+   *
+   * @param max_message_size Limit in bytes
+   */
+  void setMaxMessageSize(size_t max_message_size);
+
  private:
   class EncoderImpl;
   friend class EncoderImpl;  // Allow encoder to access private members
@@ -203,6 +218,13 @@ class JsonRpcProtocolFilter : public network::Filter {
   bool dispatchMessage(const json::JsonValue& json_val);
 
   /**
+   * Refuse a message over max_message_size_: report it, drop what is
+   * buffered, close the connection and ignore further input
+   * @param size The size announced or reached
+   */
+  void rejectOversizedMessage(size_t size);
+
+  /**
    * Frame outgoing message with length prefix if needed
    * @param data Buffer containing message to frame
    */
@@ -215,6 +237,8 @@ class JsonRpcProtocolFilter : public network::Filter {
   event::Dispatcher& dispatcher_;
   bool is_server_;
   bool use_framing_{false};
+  size_t max_message_size_{kDefaultMaxMessageSize};
+  bool oversized_message_rejected_{false};
 
   std::string partial_message_;
   std::unique_ptr<EncoderImpl> encoder_;
