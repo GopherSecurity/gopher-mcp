@@ -105,7 +105,7 @@ JsonValue serialize_RequestId(const RequestId& id) {
 
   mcp::match(
       id, [&result](const std::string& s) { result = JsonValue(s); },
-      [&result](int i) { result = JsonValue(i); });
+      [&result](int64_t i) { result = JsonValue(i); });
 
   return result;
 }
@@ -898,7 +898,9 @@ RequestId deserialize_RequestId(const JsonValue& json) {
   if (json.isString()) {
     return RequestId(json.getString());
   } else if (json.isInteger()) {
-    return RequestId(json.getInt());
+    // All 64 bits: the reply must carry the id unchanged. getInt64 refuses
+    // an integer beyond int64 rather than wrapping it.
+    return RequestId(json.getInt64());
   }
   throw JsonException("Invalid RequestId type");
 }
@@ -3306,7 +3308,7 @@ ProgressNotification deserialize_ProgressNotification(const JsonValue& json) {
   if (token.isString()) {
     notif.progressToken = ProgressToken(token.getString());
   } else if (token.isInteger()) {
-    notif.progressToken = ProgressToken(token.getInt());
+    notif.progressToken = ProgressToken(token.getInt64());
   }
 
   const auto progress = numberField(json, "progress");

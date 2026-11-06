@@ -20,6 +20,7 @@ add_executable(test_buffer core/test_buffer.cc)
 add_executable(test_mcp_serialization json/test_mcp_serialization.cc)
 add_executable(test_nested_json_fidelity json/test_nested_json_fidelity.cc)
 add_executable(test_json_nesting_depth json/test_json_nesting_depth.cc)
+add_executable(test_request_id_range json/test_request_id_range.cc)
 add_executable(test_resource_content_shapes json/test_resource_content_shapes.cc)
 add_executable(test_mcp_serialization_extensive json/test_mcp_serialization_extensive.cc)
 add_executable(test_template_serialization json/test_template_serialization.cc)
@@ -299,6 +300,13 @@ target_link_libraries(test_buffer
 )
 
 target_link_libraries(test_mcp_serialization
+    gopher-mcp
+    gtest
+    gtest_main
+    Threads::Threads
+)
+
+target_link_libraries(test_request_id_range
     gopher-mcp
     gtest
     gtest_main
@@ -1746,6 +1754,7 @@ add_test(NAME BufferTest COMMAND test_buffer)
 add_test(NAME McpSerializationTest COMMAND test_mcp_serialization)
 add_test(NAME NestedJsonFidelityTest COMMAND test_nested_json_fidelity)
 add_test(NAME JsonNestingDepthTest COMMAND test_json_nesting_depth)
+add_test(NAME RequestIdRangeTest COMMAND test_request_id_range)
 add_test(NAME ResourceContentShapesTest COMMAND test_resource_content_shapes)
 add_test(NAME McpSerializationExtensiveTest COMMAND test_mcp_serialization_extensive)
 add_test(NAME TemplateSerializationTest COMMAND test_template_serialization)

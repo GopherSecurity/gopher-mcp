@@ -50,7 +50,7 @@ std::string requestIdToString(const RequestId& id) {
   std::string result;
   mcp::match(
       id, [&result](const std::string& value) { result = value; },
-      [&result](int value) { result = std::to_string(value); });
+      [&result](int64_t value) { result = std::to_string(value); });
   return result;
 }
 

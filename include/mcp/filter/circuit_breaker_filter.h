@@ -601,7 +601,7 @@ class CircuitBreakerFilter : public network::NetworkFilterBase,
   // Helper to convert RequestId to string key
   std::string requestIdToString(const RequestId& id) const {
     return visit(make_overload([](const std::string& s) { return s; },
-                               [](int i) { return std::to_string(i); }),
+                               [](int64_t i) { return std::to_string(i); }),
                  id);
   }
 };
