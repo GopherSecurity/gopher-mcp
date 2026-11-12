@@ -2695,6 +2695,11 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
                        e.what());
       answer->sendResponse(jsonrpc::Response::make_error(
           request.id, Error(jsonrpc::INTERNAL_ERROR, e.what())));
+    } catch (...) {
+      server_stats_.requests_failed++;
+      GOPHER_LOG_ERROR("Deferred handler for {} threw", request.method);
+      answer->sendResponse(jsonrpc::Response::make_error(
+          request.id, Error(jsonrpc::INTERNAL_ERROR, "Internal error")));
     }
     // Kept by the handler if it wants it: the session goes on to serve
     // other requests.
@@ -2722,55 +2727,74 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
         response = jsonrpc::Response::make_error(
             request.id, Error(jsonrpc::INTERNAL_ERROR, e.what()));
         server_stats_.requests_failed++;
+      } catch (...) {
+        response = jsonrpc::Response::make_error(
+            request.id, Error(jsonrpc::INTERNAL_ERROR, "Internal error"));
+        server_stats_.requests_failed++;
       }
     } else {
-      // Check built-in handlers
-      if (request.method == "initialize") {
-        response = handleInitialize(request, *session);
-      } else if (request.method == "ping") {
-        response = handlePing(request, *session);
-      } else if (request.method == "resources/list") {
-        response = handleListResources(request, *session);
-      } else if (request.method == "resources/templates/list") {
-        response = handleListResourceTemplates(request, *session);
-      } else if (request.method == "resources/read") {
-        response = handleReadResource(request, *session);
-      } else if (protocol::modern::isReplacedInModernEra(request.method) &&
-                 isModernRequest(request)) {
-        // Replaced in this era by a subscription, which is a request
-        // whose answer never comes. Served here as well, a caller would
-        // have two ways to ask for one thing, and this server would be
-        // keeping two sets of subscribers that know nothing of each
-        // other.
+      // A handler that throws still owes this request an answer, with its
+      // id, and the request still has to be forgotten below. Let through,
+      // the exception would skip both.
+      try {
+        // Check built-in handlers
+        if (request.method == "initialize") {
+          response = handleInitialize(request, *session);
+        } else if (request.method == "ping") {
+          response = handlePing(request, *session);
+        } else if (request.method == "resources/list") {
+          response = handleListResources(request, *session);
+        } else if (request.method == "resources/templates/list") {
+          response = handleListResourceTemplates(request, *session);
+        } else if (request.method == "resources/read") {
+          response = handleReadResource(request, *session);
+        } else if (protocol::modern::isReplacedInModernEra(request.method) &&
+                   isModernRequest(request)) {
+          // Replaced in this era by a subscription, which is a request
+          // whose answer never comes. Served here as well, a caller would
+          // have two ways to ask for one thing, and this server would be
+          // keeping two sets of subscribers that know nothing of each
+          // other.
+          response = jsonrpc::Response::make_error(
+              request.id, Error(jsonrpc::METHOD_NOT_FOUND,
+                                "Method not found: " + request.method));
+        } else if (request.method == "resources/subscribe") {
+          response = handleSubscribe(request, *session);
+        } else if (request.method == "resources/unsubscribe") {
+          response = handleUnsubscribe(request, *session);
+        } else if (request.method == "tools/list") {
+          response = handleListTools(request, *session);
+        } else if (request.method == "tools/call") {
+          GOPHER_LOG_DEBUG("Calling handleCallTool for request");
+          response = handleCallTool(request, *session);
+          GOPHER_LOG_DEBUG("handleCallTool returned");
+        } else if (request.method == "prompts/list") {
+          response = handleListPrompts(request, *session);
+        } else if (request.method == "prompts/get") {
+          response = handleGetPrompt(request, *session);
+        } else if (request.method == "completion/complete") {
+          response = handleComplete(request, *session);
+        } else if (protocol::tasks::isTaskMethod(request.method)) {
+          response = handleTaskMethod(request, *session);
+        } else if (request.method == protocol::modern::kMethodServerDiscover) {
+          response = handleDiscover(request, *session);
+        } else {
+          // Method not found
+          response = jsonrpc::Response::make_error(
+              request.id, Error(jsonrpc::METHOD_NOT_FOUND,
+                                "Method not found: " + request.method));
+          server_stats_.requests_invalid++;
+        }
+      } catch (const std::exception& e) {
+        GOPHER_LOG_ERROR("Handler for {} threw: {}", request.method, e.what());
         response = jsonrpc::Response::make_error(
-            request.id, Error(jsonrpc::METHOD_NOT_FOUND,
-                              "Method not found: " + request.method));
-      } else if (request.method == "resources/subscribe") {
-        response = handleSubscribe(request, *session);
-      } else if (request.method == "resources/unsubscribe") {
-        response = handleUnsubscribe(request, *session);
-      } else if (request.method == "tools/list") {
-        response = handleListTools(request, *session);
-      } else if (request.method == "tools/call") {
-        GOPHER_LOG_DEBUG("Calling handleCallTool for request");
-        response = handleCallTool(request, *session);
-        GOPHER_LOG_DEBUG("handleCallTool returned");
-      } else if (request.method == "prompts/list") {
-        response = handleListPrompts(request, *session);
-      } else if (request.method == "prompts/get") {
-        response = handleGetPrompt(request, *session);
-      } else if (request.method == "completion/complete") {
-        response = handleComplete(request, *session);
-      } else if (protocol::tasks::isTaskMethod(request.method)) {
-        response = handleTaskMethod(request, *session);
-      } else if (request.method == protocol::modern::kMethodServerDiscover) {
-        response = handleDiscover(request, *session);
-      } else {
-        // Method not found
+            request.id, Error(jsonrpc::INTERNAL_ERROR, e.what()));
+        server_stats_.requests_failed++;
+      } catch (...) {
+        GOPHER_LOG_ERROR("Handler for {} threw", request.method);
         response = jsonrpc::Response::make_error(
-            request.id, Error(jsonrpc::METHOD_NOT_FOUND,
-                              "Method not found: " + request.method));
-        server_stats_.requests_invalid++;
+            request.id, Error(jsonrpc::INTERNAL_ERROR, "Internal error"));
+        server_stats_.requests_failed++;
       }
     }
   }
