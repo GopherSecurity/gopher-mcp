@@ -206,7 +206,7 @@ MCP_API mcp_json_value_t mcp_request_id_to_json(const mcp_request_id_t* id)
     return mcp_json_create_string(str ? str : "");
   } else if (type == MCP_REQUEST_ID_TYPE_NUMBER) {
     int64_t num = mcp_request_id_get_number(*id);
-    return mcp_json_create_number(static_cast<double>(num));
+    return mcp_json_create_int64(num);
   }
 
   return mcp_json_create_null();
@@ -233,9 +233,13 @@ MCP_API mcp_request_id_t* mcp_request_id_from_json(mcp_json_value_t json)
       }
     }
   } else if (type == MCP_JSON_TYPE_NUMBER) {
-    double num = mcp_json_get_number(json);
-    mcp_request_id_t id =
-        mcp_request_id_create_number(static_cast<int64_t>(num));
+    // Only an exact integer is an id: a fraction or a number beyond int64_t
+    // would otherwise be truncated or wrapped into some other request's id.
+    int64_t num = 0;
+    if (!mcp_json_get_int64(json, &num)) {
+      return nullptr;
+    }
+    mcp_request_id_t id = mcp_request_id_create_number(num);
     if (id) {
       result =
           static_cast<mcp_request_id_t*>(mcp_malloc(sizeof(mcp_request_id_t)));
@@ -266,7 +270,7 @@ mcp_progress_token_to_json(const mcp_progress_token_t* token) MCP_NOEXCEPT {
     return mcp_json_create_string(str ? str : "");
   } else if (type == MCP_PROGRESS_TOKEN_TYPE_NUMBER) {
     int64_t num = mcp_progress_token_get_number(*token);
-    return mcp_json_create_number(static_cast<double>(num));
+    return mcp_json_create_int64(num);
   }
 
   return mcp_json_create_null();
@@ -294,9 +298,11 @@ MCP_API mcp_progress_token_t* mcp_progress_token_from_json(
       }
     }
   } else if (type == MCP_JSON_TYPE_NUMBER) {
-    double num = mcp_json_get_number(json);
-    mcp_progress_token_t token =
-        mcp_progress_token_create_number(static_cast<int64_t>(num));
+    int64_t num = 0;
+    if (!mcp_json_get_int64(json, &num)) {
+      return nullptr;
+    }
+    mcp_progress_token_t token = mcp_progress_token_create_number(num);
     if (token) {
       result = static_cast<mcp_progress_token_t*>(
           mcp_malloc(sizeof(mcp_progress_token_t)));

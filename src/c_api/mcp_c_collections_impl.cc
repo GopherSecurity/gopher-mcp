@@ -10,6 +10,8 @@
  * Uses RAII for memory safety.
  */
 
+#include <cmath>
+#include <cstdint>
 #include <cstring>
 #include <memory>
 #include <string>
@@ -21,25 +23,13 @@
 #include "mcp/c_api/mcp_c_memory.h"
 #include "mcp/c_api/mcp_c_raii.h"
 #include "mcp/c_api/mcp_c_types.h"
+#include "json_value_impl.h"
 
 /* ============================================================================
  * JSON Value Implementation
  * ============================================================================
  */
 
-struct mcp_json_value_impl {
-  mcp_json_type_t type;
-  std::variant<std::monostate,                                    // null
-               bool,                                              // boolean
-               double,                                            // number
-               std::string,                                       // string
-               std::vector<mcp_json_value_t>,                     // array
-               std::unordered_map<std::string, mcp_json_value_t>  // object
-               >
-      value;
-
-  mcp_json_value_impl() : type(MCP_JSON_TYPE_NULL), value(std::monostate{}) {}
-};
 
 /* ============================================================================
  * List Implementation
@@ -523,7 +513,50 @@ MCP_API double mcp_json_get_number(mcp_json_value_t json) MCP_NOEXCEPT {
   if (!json || json->type != MCP_JSON_TYPE_NUMBER) {
     return 0.0;
   }
+  if (const int64_t* exact = std::get_if<int64_t>(&json->value)) {
+    return static_cast<double>(*exact);
+  }
   return std::get<double>(json->value);
+}
+
+MCP_API mcp_json_value_t mcp_json_create_int64(int64_t value) MCP_NOEXCEPT {
+  try {
+    auto json = std::make_unique<mcp_json_value_impl>();
+    json->type = MCP_JSON_TYPE_NUMBER;
+    json->value = value;
+    return json.release();
+  } catch (...) {
+    return nullptr;
+  }
+}
+
+MCP_API mcp_bool_t mcp_json_is_integer(mcp_json_value_t json) MCP_NOEXCEPT {
+  return json && json->type == MCP_JSON_TYPE_NUMBER &&
+                 std::holds_alternative<int64_t>(json->value)
+             ? MCP_TRUE
+             : MCP_FALSE;
+}
+
+MCP_API mcp_bool_t mcp_json_get_int64(mcp_json_value_t json,
+                                      int64_t* out) MCP_NOEXCEPT {
+  if (!json || !out || json->type != MCP_JSON_TYPE_NUMBER) {
+    return MCP_FALSE;
+  }
+  if (const int64_t* exact = std::get_if<int64_t>(&json->value)) {
+    *out = *exact;
+    return MCP_TRUE;
+  }
+  // A double counts only when it is a whole number no larger than 2^53.
+  // Beyond that a double no longer says which integer was written: the text
+  // -9223372036854775809 parses to the double -2^63, which is INT64_MIN.
+  const double kLargestExact = 9007199254740992.0;  // 2^53
+  const double value = std::get<double>(json->value);
+  if (!(value >= -kLargestExact && value <= kLargestExact) ||
+      std::trunc(value) != value) {
+    return MCP_FALSE;
+  }
+  *out = static_cast<int64_t>(value);
+  return MCP_TRUE;
 }
 
 MCP_API const char* mcp_json_get_string(mcp_json_value_t json) MCP_NOEXCEPT {

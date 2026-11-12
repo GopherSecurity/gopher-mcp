@@ -17,23 +17,10 @@
 #include "mcp/c_api/mcp_c_api_json.h"
 #include "mcp/c_api/mcp_c_memory.h"
 #include "mcp/logging/log_macros.h"
+#include "json_value_impl.h"
 
 #define GOPHER_LOG_COMPONENT "capi.json.converter"
 
-// Forward declare internal structure so we can access it directly
-struct mcp_json_value_impl {
-  mcp_json_type_t type;
-  std::variant<std::monostate,                                    // null
-               bool,                                              // boolean
-               double,                                            // number
-               std::string,                                       // string
-               std::vector<mcp_json_value_t>,                     // array
-               std::unordered_map<std::string, mcp_json_value_t>  // object
-               >
-      value;
-
-  mcp_json_value_impl() : type(MCP_JSON_TYPE_NULL), value(std::monostate{}) {}
-};
 
 namespace mcp {
 namespace c_api {
@@ -52,8 +39,13 @@ mcp_json_value_t convertToHandle(const json::JsonValue& json) {
   }
 
   if (json.isInteger()) {
-    // C API uses double for all numbers
-    return mcp_json_create_number(static_cast<double>(json.getInt64()));
+    // Kept exact when it fits int64_t; an unsigned integer beyond that can
+    // only be carried approximately, as a double.
+    try {
+      return mcp_json_create_int64(json.getInt64());
+    } catch (const json::JsonException&) {
+      return mcp_json_create_number(json.getFloat());
+    }
   }
 
   if (json.isFloat()) {
@@ -122,6 +114,10 @@ json::JsonValue convertFromCApi(mcp_json_value_t json) {
     }
 
     case MCP_JSON_TYPE_NUMBER: {
+      int64_t exact = 0;
+      if (mcp_json_is_integer(json) && mcp_json_get_int64(json, &exact)) {
+        return json::JsonValue(exact);
+      }
       double value = mcp_json_get_number(json);
       fprintf(stderr, "[convertFromCApi] Returning number: %f\n", value);
       fflush(stderr);

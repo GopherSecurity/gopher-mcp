@@ -111,6 +111,22 @@ MCP_API void mcp_json_free(mcp_json_value_t json) MCP_NOEXCEPT;
 MCP_API mcp_json_type_t mcp_json_get_type(mcp_json_value_t json) MCP_NOEXCEPT;
 MCP_API mcp_bool_t mcp_json_get_bool(mcp_json_value_t json) MCP_NOEXCEPT;
 MCP_API double mcp_json_get_number(mcp_json_value_t json) MCP_NOEXCEPT;
+
+/**
+ * Exact integers. A number created with mcp_json_create_int64, or parsed from
+ * an integer that fits int64_t, keeps its exact value; mcp_json_get_number
+ * still reads it as a double, which loses precision above 2^53.
+ *
+ * mcp_json_is_integer: whether json is a number holding an exact int64_t.
+ * mcp_json_get_int64: stores the exact value in *out and returns MCP_TRUE for
+ * such a number, or for a double that is a whole number no larger than 2^53
+ * in magnitude (beyond which a double cannot say which integer it was);
+ * returns MCP_FALSE, leaving *out untouched, for anything else.
+ */
+MCP_API mcp_json_value_t mcp_json_create_int64(int64_t value) MCP_NOEXCEPT;
+MCP_API mcp_bool_t mcp_json_is_integer(mcp_json_value_t json) MCP_NOEXCEPT;
+MCP_API mcp_bool_t mcp_json_get_int64(mcp_json_value_t json,
+                                      int64_t* out) MCP_NOEXCEPT;
 MCP_API const char* mcp_json_get_string(mcp_json_value_t json) MCP_NOEXCEPT;
 MCP_API size_t mcp_json_array_size(mcp_json_value_t json) MCP_NOEXCEPT;
 MCP_API mcp_json_value_t mcp_json_array_get(mcp_json_value_t json,
