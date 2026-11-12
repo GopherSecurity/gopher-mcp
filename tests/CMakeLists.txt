@@ -35,6 +35,7 @@ add_executable(test_tasks protocol/test_tasks.cc)
 add_executable(test_tasks_server server/test_tasks_server.cc)
 add_executable(test_extensions_capabilities server/test_extensions_capabilities.cc)
 add_executable(test_request_cancellation server/test_request_cancellation.cc)
+add_executable(test_request_record_lifetime server/test_request_record_lifetime.cc)
 add_executable(test_trace_server server/test_trace_server.cc)
 add_executable(test_trace_context protocol/test_trace_context.cc)
 add_executable(test_resource_templates server/test_resource_templates.cc)
@@ -400,6 +401,14 @@ target_link_libraries(test_extensions_capabilities
     fmt::fmt
 )
 target_link_libraries(test_request_cancellation
+    gopher-mcp
+    gopher-mcp-logging
+    gtest
+    gtest_main
+    Threads::Threads
+    fmt::fmt
+)
+target_link_libraries(test_request_record_lifetime
     gopher-mcp
     gopher-mcp-logging
     gtest
@@ -1742,6 +1751,7 @@ add_test(NAME TasksTest COMMAND test_tasks)
 add_test(NAME TasksServerTest COMMAND test_tasks_server)
 add_test(NAME ExtensionsCapabilitiesTest COMMAND test_extensions_capabilities)
 add_test(NAME RequestCancellationTest COMMAND test_request_cancellation)
+add_test(NAME RequestRecordLifetimeTest COMMAND test_request_record_lifetime)
 add_test(NAME TraceServerTest COMMAND test_trace_server)
 add_test(NAME TraceContextTest COMMAND test_trace_context)
 add_test(NAME ResourceTemplatesTest COMMAND test_resource_templates)

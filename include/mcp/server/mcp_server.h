@@ -1759,6 +1759,15 @@ class McpServer : public application::ApplicationBase,
   ClientRequestCorrelator& clientRequests() { return client_requests_; }
 
   /**
+   * How many requests this server is accounting for as in flight: answered
+   * ones leave, so a count that only grows is a request left behind.
+   */
+  size_t requestsInFlight() const {
+    std::lock_guard<std::mutex> lock(pending_requests_mutex_);
+    return pending_requests_.size();
+  }
+
+  /**
    * Stop tracking a request, by the key onRequestWithContext filed it
    * under. For an answer that arrives after its dispatch returned, where
    * there is no scope left to unwind.
