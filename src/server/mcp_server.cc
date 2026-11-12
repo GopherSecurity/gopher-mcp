@@ -501,6 +501,14 @@ class DeferredAnswer : public ResponseStream {
     return stream_ ? stream_->onCancelled(std::move(observer)) : false;
   }
 
+  /**
+   * Settle a cancelled request that its handler may never answer, writing
+   * nothing. A subscription is answered only when it ends, and one whose
+   * client closed the stream ends with nobody left to tell; without this
+   * the request would be accounted for as in flight for good.
+   */
+  void abandon() { answered(cancelledError()); }
+
  private:
   static VoidResult noStream() {
     return makeVoidError(
@@ -517,15 +525,21 @@ class DeferredAnswer : public ResponseStream {
         Error(jsonrpc::REQUEST_CANCELLED, "the request was cancelled"));
   }
 
+  // Told once, from whichever comes first: the handler's answer on its own
+  // thread, or the cancellation on the dispatcher.
   void answered(const optional<Error>& error) {
-    if (on_answered_) {
-      auto finished = std::move(on_answered_);
-      on_answered_ = nullptr;
+    if (settled_.exchange(true)) {
+      return;
+    }
+    auto finished = std::move(on_answered_);
+    on_answered_ = nullptr;
+    if (finished) {
       finished(error);
     }
   }
 
   ResponseStreamPtr stream_;
+  std::atomic<bool> settled_{false};
   std::function<void(const optional<Error>&)> on_answered_;
   CacheHintPolicy cache_hints_;
   CancellationPtr cancellation_;
@@ -2660,6 +2674,17 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
     // The caller of this request, kept with its answer: the session will
     // have served others by the time a deferred answer comes.
     answer->setRequestPrincipal(context.principal());
+
+    // A cancelled request is over whether or not its handler ever answers,
+    // and one that never does — a subscription whose client closed the
+    // stream — must not stay in flight. Held weakly: the answer already
+    // holds the cancellation, and the handler decides how long it lives.
+    std::weak_ptr<DeferredAnswer> settling = answer;
+    cancellation->onCancelled([settling]() {
+      if (auto pending = settling.lock()) {
+        pending->abandon();
+      }
+    });
 
     try {
       async_handler(request, *session, answer);
