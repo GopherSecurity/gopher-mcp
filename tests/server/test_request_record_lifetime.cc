@@ -237,6 +237,8 @@ TEST(RequestRecordLifetime, AThrowingPromptIsAnsweredAndLeavesNoRecord) {
     const jsonrpc::Response& answer = client.captured.value();
     ASSERT_TRUE(answer.error.has_value());
     EXPECT_EQ(answer.error->code, jsonrpc::INTERNAL_ERROR);
+    EXPECT_EQ(answer.error->message, "Internal error")
+        << "the handler's exception text reached the client";
     ASSERT_TRUE(holds_alternative<int64_t>(answer.id))
         << "the error does not say which request it answers";
     EXPECT_EQ(get<int64_t>(answer.id), id);

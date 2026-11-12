@@ -2786,9 +2786,11 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
           server_stats_.requests_invalid++;
         }
       } catch (const std::exception& e) {
+        // The exception's text is for the log: it can describe the server's
+        // internals, so the client is told only that the request failed.
         GOPHER_LOG_ERROR("Handler for {} threw: {}", request.method, e.what());
         response = jsonrpc::Response::make_error(
-            request.id, Error(jsonrpc::INTERNAL_ERROR, e.what()));
+            request.id, Error(jsonrpc::INTERNAL_ERROR, "Internal error"));
         server_stats_.requests_failed++;
       } catch (...) {
         GOPHER_LOG_ERROR("Handler for {} threw", request.method);
