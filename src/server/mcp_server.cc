@@ -1571,6 +1571,18 @@ VoidResult McpServer::sendRequestToSession(
       Error(jsonrpc::INTERNAL_ERROR, "No active connection for session"));
 }
 
+namespace {
+
+// Two questions open under one id in one session could not be told apart
+// by their answers, so the second is not asked.
+Error duplicateQuestionError(const RequestId& id) {
+  return Error(jsonrpc::INTERNAL_ERROR,
+               "a question with id " + requestIdKeyToString(requestIdKey(id)) +
+                   " is already waiting for this client's answer");
+}
+
+}  // namespace
+
 std::future<jsonrpc::Response> McpServer::sendRequest(
     const std::string& session_id,
     const jsonrpc::Request& given,
@@ -1641,16 +1653,24 @@ std::future<jsonrpc::Response> McpServer::sendRequest(
 
   auto promise = std::make_shared<std::promise<jsonrpc::Response>>();
   auto future = promise->get_future();
-  const RequestIdKey key = requestIdKey(request.id);
-  client_requests_.expect(request.id,
-                          [this, key, promise](const jsonrpc::Response& r) {
-                            client_request_deadlines_.erase(key);
-                            promise->set_value(r);
-                          });
+  // Answerable only from the session it is put to, by that session's caller.
+  ClientRequestCorrelator::Peer asked;
+  asked.session = session->getTransportSessionId();
+  asked.principal = session->getPrincipal();
+  const auto key = ClientRequestCorrelator::keyOf(asked, request.id);
+  if (!client_requests_.expect(
+          asked, request.id, [this, key, promise](const jsonrpc::Response& r) {
+            client_request_deadlines_.erase(key);
+            promise->set_value(r);
+          })) {
+    promise->set_value(jsonrpc::Response::make_error(
+        request.id, duplicateQuestionError(request.id)));
+    return future;
+  }
 
   auto sent = sendRequestToSession(session, request);
   if (holds_alternative<Error>(sent)) {
-    client_requests_.forget(request.id);
+    client_requests_.forget(asked, request.id);
     promise->set_value(
         jsonrpc::Response::make_error(request.id, get<Error>(sent)));
     return future;
@@ -1658,14 +1678,15 @@ std::future<jsonrpc::Response> McpServer::sendRequest(
   ++server_stats_.requests_to_clients;
 
   if (timeout.count() > 0) {
-    auto timer = main_dispatcher_->createTimer([this, key, request, promise]() {
-      if (!client_requests_.forget(request.id)) {
+    auto timer = main_dispatcher_->createTimer([this, key, asked, request,
+                                                promise]() {
+      if (!client_requests_.forget(asked, request.id)) {
         return;
       }
 
       ++server_stats_.client_requests_timed_out;
       GOPHER_LOG_WARN("No answer from the client to {} in time",
-                      requestIdKeyToString(key));
+                      requestIdKeyToString(key.second));
       promise->set_value(jsonrpc::Response::make_error(
           request.id,
           Error(jsonrpc::INTERNAL_ERROR, "the client did not answer in time")));
@@ -2158,23 +2179,31 @@ VoidResult McpServer::askClient(
               "a question nobody is waiting for is not a question"));
   }
 
-  const RequestIdKey key = requestIdKey(request.id);
+  // Put to whoever made the request this stream answers, so only they, in
+  // the session they made it in, can answer.
+  ClientRequestCorrelator::Peer asked;
+  asked.session = stream->requestSession();
+  asked.principal = stream->requestPrincipal();
+  const auto key = ClientRequestCorrelator::keyOf(asked, request.id);
 
   // Registered before the question goes out, not after: the answer may be
   // on its way back before this function returns, and an answer arriving
   // to nobody is dropped.
-  client_requests_.expect(
-      request.id, [this, key, on_answer](const jsonrpc::Response& response) {
-        // Settled, so its deadline is no longer anybody's business. Safe to
-        // drop here because this runs from the inbound dispatch, never from
-        // inside the timer's own callback.
-        client_request_deadlines_.erase(key);
-        on_answer(response);
-      });
+  if (!client_requests_.expect(
+          asked, request.id,
+          [this, key, on_answer](const jsonrpc::Response& response) {
+            // Settled, so its deadline is no longer anybody's business. Safe
+            // to drop here because this runs from the inbound dispatch, never
+            // from inside the timer's own callback.
+            client_request_deadlines_.erase(key);
+            on_answer(response);
+          })) {
+    return makeVoidError(duplicateQuestionError(request.id));
+  }
 
   auto sent = stream->sendRequest(request);
   if (holds_alternative<Error>(sent)) {
-    client_requests_.forget(request.id);
+    client_requests_.forget(asked, request.id);
     return sent;
   }
   ++server_stats_.requests_to_clients;
@@ -2185,17 +2214,18 @@ VoidResult McpServer::askClient(
     return makeVoidSuccess();
   }
 
-  auto timer = main_dispatcher_->createTimer([this, key, request, on_answer]() {
+  auto timer = main_dispatcher_->createTimer([this, key, asked, request,
+                                              on_answer]() {
     // Whoever was waiting has to be told something, and told once. A
     // waiter that is no longer registered was already told by the answer
     // itself, and this has nothing left to do.
-    if (!client_requests_.forget(request.id)) {
+    if (!client_requests_.forget(asked, request.id)) {
       return;
     }
 
     ++server_stats_.client_requests_timed_out;
     GOPHER_LOG_WARN("No answer from the client to {} in time",
-                    requestIdKeyToString(key));
+                    requestIdKeyToString(key.second));
     on_answer(jsonrpc::Response::make_error(
         request.id,
         Error(jsonrpc::INTERNAL_ERROR, "the client did not answer in time")));
@@ -2349,34 +2379,45 @@ SessionManager::SessionPtr McpServer::getOrCreateSessionFor(
 // an unrelated connection.
 // ===== ClientRequestCorrelator =====
 
-void ClientRequestCorrelator::expect(const RequestId& id, Waiter waiter) {
+bool ClientRequestCorrelator::expect(const Peer& peer,
+                                     const RequestId& id,
+                                     Waiter waiter) {
   if (!waiter) {
-    return;
+    return false;
   }
   std::lock_guard<std::mutex> lock(mutex_);
-  waiters_[requestIdKey(id)] = std::move(waiter);
+  Question question;
+  question.principal = peer.principal;
+  question.waiter = std::move(waiter);
+  return waiters_.emplace(keyOf(peer, id), std::move(question)).second;
 }
 
-bool ClientRequestCorrelator::deliver(const jsonrpc::Response& response) {
+bool ClientRequestCorrelator::deliver(const Peer& peer,
+                                      const jsonrpc::Response& response) {
   Waiter waiter;
   {
     std::lock_guard<std::mutex> lock(mutex_);
-    auto it = waiters_.find(requestIdKey(response.id));
+    auto it = waiters_.find(keyOf(peer, response.id));
     if (it == waiters_.end()) {
+      return false;
+    }
+    // In the right session but from someone else: not an answer, and not a
+    // reason for the rightful one to be turned away when it comes.
+    if (it->second.principal != peer.principal) {
       return false;
     }
     // Take the waiter out before running it: it is entitled to register
     // another request, and it must not be invoked twice for one answer.
-    waiter = std::move(it->second);
+    waiter = std::move(it->second.waiter);
     waiters_.erase(it);
   }
   waiter(response);
   return true;
 }
 
-bool ClientRequestCorrelator::forget(const RequestId& id) {
+bool ClientRequestCorrelator::forget(const Peer& peer, const RequestId& id) {
   std::lock_guard<std::mutex> lock(mutex_);
-  return waiters_.erase(requestIdKey(id)) > 0;
+  return waiters_.erase(keyOf(peer, id)) > 0;
 }
 
 size_t ClientRequestCorrelator::pending() const {
@@ -2576,9 +2617,11 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
       // does, which in 2026-07-28 is any disconnect from its stream.
       stream->onCancelled([cancellation]() { cancellation->cancel(); });
       stream->setRequestPrincipal(context.principal());
+      stream->setRequestSession(context.transportSessionId());
       if (!trace.empty()) {
         stream = std::make_shared<TracingStream>(stream, trace);
         stream->setRequestPrincipal(context.principal());
+        stream->setRequestSession(context.transportSessionId());
       }
     }
     session->setResponseStream(stream);
@@ -2674,6 +2717,7 @@ void McpServer::dispatchRequest(const jsonrpc::Request& request,
     // The caller of this request, kept with its answer: the session will
     // have served others by the time a deferred answer comes.
     answer->setRequestPrincipal(context.principal());
+    answer->setRequestSession(context.transportSessionId());
 
     // A cancelled request is over whether or not its handler ever answers,
     // and one that never does — a subscription whose client closed the
@@ -2944,11 +2988,27 @@ void McpServer::onNotificationWithContext(
 }
 
 void McpServer::onResponse(const jsonrpc::Response& response) {
+  // No origin: only a question put to a client with neither session nor
+  // principal can be answered this way.
+  deliverClientResponse(ClientRequestCorrelator::Peer(), response);
+}
+
+void McpServer::onResponseWithContext(const jsonrpc::Response& response,
+                                      MessageDispatchContext& context) {
+  ClientRequestCorrelator::Peer from;
+  from.session = context.transportSessionId();
+  from.principal = context.principal();
+  deliverClientResponse(from, response);
+}
+
+void McpServer::deliverClientResponse(const ClientRequestCorrelator::Peer& from,
+                                      const jsonrpc::Response& response) {
   // A response arriving here is the answer to something this server asked a
   // client. Hand it to whoever asked; if nobody did, say so rather than
-  // letting it disappear — an unmatched answer means either a confused peer
-  // or a waiter released too early, and both are worth seeing.
-  if (client_requests_.deliver(response)) {
+  // letting it disappear — an unmatched answer means either a confused peer,
+  // a waiter released too early, or a client answering a question that was
+  // not put to it, and all are worth seeing.
+  if (client_requests_.deliver(from, response)) {
     return;
   }
 

@@ -419,28 +419,72 @@ struct McpServerStats : public application::ApplicationStats {
  * Guarded by a mutex rather than confined to a dispatcher: over HTTP the
  * answer arrives on whichever connection the client chose to send it on,
  * which is not the one the question went out on.
+ *
+ * A JSON-RPC id identifies a question only within one session: every
+ * client sees, and can send, any id. So each question is kept with the
+ * client it was put to — its transport session and its authenticated
+ * caller — and only an answer from that same client settles it. An answer
+ * from anyone else is refused without touching the question, which stays
+ * open for its rightful answer.
  */
 class ClientRequestCorrelator {
  public:
   using Waiter = std::function<void(const jsonrpc::Response&)>;
 
-  /** Register interest in the answer to a request already sent. */
-  void expect(const RequestId& id, Waiter waiter);
+  /**
+   * The client a question was put to, or an answer came from. Either part
+   * is empty where the transport has no such thing: no session on stdio or
+   * a server keeping none, no principal where nobody is authenticated.
+   */
+  struct Peer {
+    std::string session;    // transport session id
+    std::string principal;  // authenticated caller
+  };
+
+  /** What a question is filed under: its session and its id. */
+  using Key = std::pair<std::string, RequestIdKey>;
+  static Key keyOf(const Peer& peer, const RequestId& id) {
+    return Key(peer.session, requestIdKey(id));
+  }
 
   /**
-   * Hand a response to whoever was waiting for it.
-   * @return False when nobody was; the caller should count and drop it.
+   * Register interest in the answer to a request put to `peer`.
+   * @return False, registering nothing, when a question with this id is
+   *         already open in that session: replacing it would hand its
+   *         answer to the wrong asker.
    */
-  bool deliver(const jsonrpc::Response& response);
+  bool expect(const Peer& peer, const RequestId& id, Waiter waiter);
+
+  /**
+   * Hand a response from `peer` to whoever was waiting for it.
+   * @return False when no question with its id is open in that session, or
+   *         the one that is was put to another caller; the caller should
+   *         count and drop the response. Such a question stays open.
+   */
+  bool deliver(const Peer& peer, const jsonrpc::Response& response);
 
   /** Give up on a request, so a waiter is not left pending forever. */
-  bool forget(const RequestId& id);
+  bool forget(const Peer& peer, const RequestId& id);
+
+  /** As above, for a client with neither session nor principal. */
+  bool expect(const RequestId& id, Waiter waiter) {
+    return expect(Peer(), id, std::move(waiter));
+  }
+  bool deliver(const jsonrpc::Response& response) {
+    return deliver(Peer(), response);
+  }
+  bool forget(const RequestId& id) { return forget(Peer(), id); }
 
   size_t pending() const;
 
  private:
+  struct Question {
+    std::string principal;
+    Waiter waiter;
+  };
+
   mutable std::mutex mutex_;
-  std::map<RequestIdKey, Waiter> waiters_;
+  std::map<Key, Question> waiters_;
 };
 
 /**
@@ -1748,6 +1792,12 @@ class McpServer : public application::ApplicationBase,
                        MessageDispatchContext& context);
   void onNotificationWithContext(const jsonrpc::Notification& notification,
                                  MessageDispatchContext& context);
+  // A client's answer to a question this server asked, with where it came
+  // from: only the client the question was put to can settle it.
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context);
+  void deliverClientResponse(const ClientRequestCorrelator::Peer& from,
+                             const jsonrpc::Response& response);
   void onConnectionEvent(network::ConnectionEvent event);
   void onError(const Error& error) override;
 
@@ -2015,6 +2065,11 @@ class McpServer : public application::ApplicationBase,
       server_.onResponse(response);
     }
 
+    void onResponseWithContext(const jsonrpc::Response& response,
+                               MessageDispatchContext& context) override {
+      server_.onResponseWithContext(response, context);
+    }
+
     void onConnectionEvent(network::ConnectionEvent event) override {
       server_.onConnectionEvent(event);
     }
@@ -2112,7 +2167,8 @@ class McpServer : public application::ApplicationBase,
   // A deadline per outstanding question. Held here because a timer that
   // goes out of scope never fires, and dropped when the question is
   // settled either way. Dispatcher thread only, like the questions.
-  std::map<RequestIdKey, event::TimerPtr> client_request_deadlines_;
+  std::map<ClientRequestCorrelator::Key, event::TimerPtr>
+      client_request_deadlines_;
 
   /**
    * The endpoint's way of asking the tool registry what a tool

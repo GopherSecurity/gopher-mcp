@@ -20,6 +20,7 @@
 #include <chrono>
 #include <future>
 #include <memory>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -74,9 +75,56 @@ class AskingServer : public McpServer {
   explicit AskingServer(const McpServerConfig& config) : McpServer(config) {}
   using McpServer::clientRequests;
   using McpServer::onResponse;
+  using McpServer::onResponseWithContext;
 
   event::Dispatcher* dispatcher() { return main_dispatcher_; }
 };
+
+/** Where an answer came from: a session and a caller, and nothing else. */
+class FromContext : public MessageDispatchContext {
+ public:
+  FromContext(std::string session, std::string principal = "")
+      : session_(std::move(session)), principal_(std::move(principal)) {}
+
+  network::Connection* originConnection() const override { return nullptr; }
+  const std::string& transportSessionId() const override { return session_; }
+  const std::string& principal() const override { return principal_; }
+  VoidResult sendResponse(const jsonrpc::Response&) override {
+    return makeVoidSuccess();
+  }
+
+ private:
+  std::string session_;
+  std::string principal_;
+};
+
+/** A stream answering a request made in `session` by `principal`. */
+std::shared_ptr<RecordingStream> streamFor(const std::string& session,
+                                           const std::string& principal = "") {
+  auto stream = std::make_shared<RecordingStream>();
+  stream->setRequestSession(session);
+  stream->setRequestPrincipal(principal);
+  return stream;
+}
+
+jsonrpc::Response said(const RequestId& id, const std::string& text) {
+  Metadata result;
+  result["text"] = MetadataValue(text);
+  return jsonrpc::Response::success(id, jsonrpc::ResponseResult(result));
+}
+
+std::string textOf(const jsonrpc::Response& response) {
+  if (!response.result.has_value() ||
+      !holds_alternative<Metadata>(response.result.value())) {
+    return "";
+  }
+  const auto& result = get<Metadata>(response.result.value());
+  auto it = result.find("text");
+  if (it == result.end() || !holds_alternative<std::string>(it->second)) {
+    return "";
+  }
+  return get<std::string>(it->second);
+}
 
 McpServerConfig testConfig() {
   McpServerConfig config;
@@ -244,6 +292,115 @@ TEST(AskClient, OffThreadSendRequestDoesNotUseDestroyedServer) {
   ASSERT_TRUE(response.error.has_value());
   EXPECT_NE(response.error->message.find("stopped"), std::string::npos)
       << response.error->message;
+}
+
+// --- an answer belongs to the client asked ---------------------------------
+
+jsonrpc::Request question(const std::string& id) {
+  jsonrpc::Request request;
+  request.jsonrpc = "2.0";
+  request.id = RequestId(id);
+  request.method = "sampling/createMessage";
+  return request;
+}
+
+// The reported injection: bob posts, on his own session, an answer carrying
+// the id of the question alice was asked. It must not settle alice's
+// question, and alice's own answer must still reach it.
+TEST(AskClient, AnotherSessionCannotAnswerTheQuestion) {
+  AskingServer server(testConfig());
+
+  std::vector<std::string> alice_heard;
+  ASSERT_TRUE(holds_alternative<std::nullptr_t>(server.askClient(
+      streamFor("alice-session"), question("ask-1"),
+      [&](const jsonrpc::Response& r) { alice_heard.push_back(textOf(r)); },
+      0ms)));
+
+  FromContext bob("bob-session");
+  server.onResponseWithContext(said(RequestId(std::string("ask-1")),
+                                    "injected-by-bob"),
+                               bob);
+  EXPECT_TRUE(alice_heard.empty())
+      << "bob's answer settled alice's question: " << alice_heard[0];
+  EXPECT_EQ(server.getServerStats().responses_unmatched.load(), 1u);
+  EXPECT_EQ(server.clientRequests().pending(), 1u);
+
+  FromContext alice("alice-session");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "alice's answer"), alice);
+  ASSERT_EQ(alice_heard.size(), 1u) << "alice's own answer was turned away";
+  EXPECT_EQ(alice_heard[0], "alice's answer");
+}
+
+// The reported leak: alice and bob both have a question open under the same
+// id. Alice's answer must reach alice's question, not bob's.
+TEST(AskClient, TheSameIdAskedInTwoSessionsKeepsItsAnswers) {
+  AskingServer server(testConfig());
+
+  std::string alice_heard, bob_heard;
+  ASSERT_TRUE(holds_alternative<std::nullptr_t>(server.askClient(
+      streamFor("alice-session"), question("ask-1"),
+      [&](const jsonrpc::Response& r) { alice_heard = textOf(r); }, 0ms)));
+  ASSERT_TRUE(holds_alternative<std::nullptr_t>(server.askClient(
+      streamFor("bob-session"), question("ask-1"),
+      [&](const jsonrpc::Response& r) { bob_heard = textOf(r); }, 0ms)));
+
+  FromContext alice("alice-session");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "alice's private answer"), alice);
+  EXPECT_EQ(bob_heard, "") << "bob was handed alice's answer";
+  EXPECT_EQ(alice_heard, "alice's private answer");
+
+  FromContext bob("bob-session");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "bob's answer"), bob);
+  EXPECT_EQ(bob_heard, "bob's answer");
+}
+
+// A server keeping no sessions tells clients apart by their caller alone.
+TEST(AskClient, AnotherCallerCannotAnswerTheQuestion) {
+  AskingServer server(testConfig());
+
+  std::string heard;
+  ASSERT_TRUE(holds_alternative<std::nullptr_t>(server.askClient(
+      streamFor("", "alice"), question("ask-1"),
+      [&](const jsonrpc::Response& r) { heard = textOf(r); }, 0ms)));
+
+  FromContext bob("", "bob");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "injected-by-bob"), bob);
+  EXPECT_EQ(heard, "") << "bob's answer settled alice's question";
+
+  FromContext alice("", "alice");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "alice's answer"), alice);
+  EXPECT_EQ(heard, "alice's answer");
+}
+
+// Asking a second question under an id already waiting in the session is
+// refused, rather than taking the first one's answer.
+TEST(AskClient, ASecondQuestionUnderAnOpenIdIsRefused) {
+  AskingServer server(testConfig());
+
+  std::string first;
+  bool second_told = false;
+  ASSERT_TRUE(holds_alternative<std::nullptr_t>(server.askClient(
+      streamFor("alice-session"), question("ask-1"),
+      [&](const jsonrpc::Response& r) { first = textOf(r); }, 0ms)));
+
+  auto again = streamFor("alice-session");
+  auto refused = server.askClient(
+      again, question("ask-1"),
+      [&](const jsonrpc::Response&) { second_told = true; }, 0ms);
+  EXPECT_TRUE(holds_alternative<Error>(refused))
+      << "a second question under an open id was asked";
+  EXPECT_TRUE(again->asked.empty()) << "the refused question was still sent";
+
+  FromContext alice("alice-session");
+  server.onResponseWithContext(
+      said(RequestId(std::string("ask-1")), "the answer"), alice);
+  EXPECT_EQ(first, "the answer");
+  EXPECT_FALSE(second_told);
 }
 
 }  // namespace

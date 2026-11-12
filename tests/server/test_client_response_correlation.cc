@@ -150,6 +150,115 @@ TEST(ClientResponseCorrelationTest, ErrorAnswersReachTheWaiterToo) {
   EXPECT_TRUE(saw_error) << "a refusal is an answer and belongs to the asker";
 }
 
+// --- answers belong to the client asked ------------------------------------
+
+ClientRequestCorrelator::Peer peer(const std::string& session,
+                                   const std::string& principal = "") {
+  ClientRequestCorrelator::Peer p;
+  p.session = session;
+  p.principal = principal;
+  return p;
+}
+
+TEST(ClientResponseCorrelationTest, AnAnswerFromAnotherSessionIsRefused) {
+  ClientRequestCorrelator correlator;
+  const RequestId id(std::string("ask-1"));
+
+  int alice_heard = 0;
+  ASSERT_TRUE(correlator.expect(peer("alice"), id,
+                                [&](const jsonrpc::Response&) {
+                                  ++alice_heard;
+                                }));
+
+  EXPECT_FALSE(correlator.deliver(peer("bob"), answerTo(id)))
+      << "bob answered a question put to alice";
+  EXPECT_EQ(alice_heard, 0);
+  EXPECT_EQ(correlator.pending(), 1u)
+      << "a refused answer must leave the question open";
+
+  EXPECT_TRUE(correlator.deliver(peer("alice"), answerTo(id)));
+  EXPECT_EQ(alice_heard, 1) << "alice's own answer was turned away";
+}
+
+TEST(ClientResponseCorrelationTest, AnAnswerFromAnotherCallerIsRefused) {
+  // A server keeping no sessions: the caller is all that tells clients
+  // apart.
+  ClientRequestCorrelator correlator;
+  const RequestId id(int64_t(1));
+
+  int heard = 0;
+  ASSERT_TRUE(correlator.expect(peer("", "alice"), id,
+                                [&](const jsonrpc::Response&) { ++heard; }));
+
+  EXPECT_FALSE(correlator.deliver(peer("", "bob"), answerTo(id)));
+  EXPECT_FALSE(correlator.deliver(peer("", ""), answerTo(id)))
+      << "an unauthenticated answer settled an authenticated question";
+  EXPECT_EQ(heard, 0);
+  EXPECT_EQ(correlator.pending(), 1u);
+
+  EXPECT_TRUE(correlator.deliver(peer("", "alice"), answerTo(id)));
+  EXPECT_EQ(heard, 1);
+}
+
+TEST(ClientResponseCorrelationTest, TheSameIdInTwoSessionsIsTwoQuestions) {
+  ClientRequestCorrelator correlator;
+  const RequestId id(std::string("ask-1"));
+
+  std::vector<std::string> heard;
+  ASSERT_TRUE(correlator.expect(
+      peer("alice"), id,
+      [&](const jsonrpc::Response&) { heard.push_back("alice"); }));
+  ASSERT_TRUE(correlator.expect(
+      peer("bob"), id,
+      [&](const jsonrpc::Response&) { heard.push_back("bob"); }))
+      << "bob's question displaced alice's or was refused";
+  EXPECT_EQ(correlator.pending(), 2u);
+
+  EXPECT_TRUE(correlator.deliver(peer("alice"), answerTo(id)));
+  ASSERT_EQ(heard.size(), 1u);
+  EXPECT_EQ(heard[0], "alice") << "alice's answer went to bob's question";
+
+  EXPECT_TRUE(correlator.deliver(peer("bob"), answerTo(id)));
+  ASSERT_EQ(heard.size(), 2u);
+  EXPECT_EQ(heard[1], "bob");
+}
+
+TEST(ClientResponseCorrelationTest, ASecondQuestionUnderOneIdIsRefused) {
+  // Replacing the first would hand its answer to the second asker.
+  ClientRequestCorrelator correlator;
+  const RequestId id(int64_t(4));
+
+  std::string heard;
+  ASSERT_TRUE(correlator.expect(peer("alice"), id,
+                                [&](const jsonrpc::Response&) {
+                                  heard = "first";
+                                }));
+  EXPECT_FALSE(correlator.expect(peer("alice"), id,
+                                 [&](const jsonrpc::Response&) {
+                                   heard = "second";
+                                 }));
+  EXPECT_EQ(correlator.pending(), 1u);
+
+  EXPECT_TRUE(correlator.deliver(peer("alice"), answerTo(id)));
+  EXPECT_EQ(heard, "first");
+}
+
+TEST(ClientResponseCorrelationTest, ForgettingIsPerSession) {
+  ClientRequestCorrelator correlator;
+  const RequestId id(int64_t(9));
+
+  bool alice_heard = false;
+  ASSERT_TRUE(correlator.expect(peer("alice"), id,
+                                [&](const jsonrpc::Response&) {
+                                  alice_heard = true;
+                                }));
+
+  EXPECT_FALSE(correlator.forget(peer("bob"), id))
+      << "bob gave up on a question put to alice";
+  EXPECT_TRUE(correlator.deliver(peer("alice"), answerTo(id)));
+  EXPECT_TRUE(alice_heard);
+}
+
 }  // namespace
 }  // namespace server
 }  // namespace mcp
