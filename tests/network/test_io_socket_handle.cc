@@ -597,3 +597,80 @@ TEST_F(IoSocketHandleTest, FileEventActivation) {
   mock_ptr->activate(static_cast<uint32_t>(FileReadyType::Read));
   mock_ptr->setEnabled(static_cast<uint32_t>(FileReadyType::Write));
 }
+#ifndef _WIN32
+#include <signal.h>
+#include <sys/socket.h>
+#include <unistd.h>
+
+namespace {
+
+// Write `slices` pieces to a socket whose peer has gone, and exit 0 when
+// the write fails with EPIPE. Run in a child: the default action of
+// SIGPIPE ends the process, which is what used to happen to a server
+// writing to a client that reset its connection.
+void writeToAGonePeer(size_t slices) {
+  int fds[2];
+  if (::socketpair(AF_UNIX, SOCK_STREAM, 0, fds) != 0) {
+    ::_exit(2);
+  }
+  ::close(fds[1]);
+  ::signal(SIGPIPE, SIG_DFL);
+
+  IoSocketHandleImpl handle(fds[0]);
+  const char data[] = "a response the client will never read";
+  ConstRawSlice pieces[2];
+  for (auto& piece : pieces) {
+    piece.mem_ = data;
+    piece.len_ = sizeof(data);
+  }
+  auto result = handle.writev(pieces, slices);
+  if (result.ok() || !result.error_info.has_value()) {
+    ::_exit(3);
+  }
+  ::_exit(result.error_info->error_code == EPIPE ? 0 : 4);
+}
+
+}  // namespace
+
+TEST(IoSocketHandleSigpipeTest, WritingOneSliceToAGonePeerDoesNotKill) {
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  EXPECT_EXIT(writeToAGonePeer(1), ::testing::ExitedWithCode(0), "")
+      << "the write raised SIGPIPE or did not fail with EPIPE";
+}
+
+TEST(IoSocketHandleSigpipeTest, WritingSeveralSlicesToAGonePeerDoesNotKill) {
+  ::testing::FLAGS_gtest_death_test_style = "threadsafe";
+  EXPECT_EXIT(writeToAGonePeer(2), ::testing::ExitedWithCode(0), "")
+      << "the write raised SIGPIPE or did not fail with EPIPE";
+}
+
+// stdio is a pipe, which takes no socket calls, and must still be written.
+TEST(IoSocketHandleSigpipeTest, APipeIsStillWritten) {
+  int fds[2];
+  ASSERT_EQ(::pipe(fds), 0);
+  IoSocketHandleImpl handle(fds[1]);
+
+  const char first[] = "one";
+  const char second[] = "two";
+  ConstRawSlice one[1];
+  one[0].mem_ = first;
+  one[0].len_ = 3;
+  auto wrote = handle.writev(one, 1);
+  ASSERT_TRUE(wrote.ok());
+  EXPECT_EQ(*wrote, 3u);
+
+  ConstRawSlice both[2];
+  both[0].mem_ = first;
+  both[0].len_ = 3;
+  both[1].mem_ = second;
+  both[1].len_ = 3;
+  wrote = handle.writev(both, 2);
+  ASSERT_TRUE(wrote.ok());
+  EXPECT_EQ(*wrote, 6u);
+
+  char read_back[16] = {};
+  ASSERT_EQ(::read(fds[0], read_back, sizeof(read_back)), 9);
+  EXPECT_EQ(std::string(read_back, 9), "oneonetwo");
+  ::close(fds[0]);
+}
+#endif  // !_WIN32
