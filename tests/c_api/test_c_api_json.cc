@@ -6,7 +6,9 @@
  * @brief Comprehensive unit tests for MCP C API JSON serialization with RAII
  */
 
+#include <cstdlib>
 #include <cstring>
+#include <string>
 #include <thread>
 #include <vector>
 
@@ -903,14 +905,152 @@ TEST_F(MCPJsonTest, EdgeCasesEmptyStrings) {
   mcp_content_block_free(block);
 }
 
-TEST_F(MCPJsonTest, DISABLED_EdgeCasesLargeNumbers) {
+// Integer ids and progress tokens keep their exact 64-bit value through the
+// C API: a double would turn 2^53 + 1 into 2^53, and INT64_MAX into
+// INT64_MIN, so a response could be matched to some other request.
+namespace {
+
+const int64_t kLargeNumbers[] = {
+    9007199254740993LL,                // 2^53 + 1
+    -9007199254740993LL,               // -(2^53 + 1)
+    9223372036854775807LL,             // INT64_MAX
+    -9223372036854775807LL - 1,        // INT64_MIN
+};
+
+// Parse text as JSON and read it back as a request id; 0 if refused.
+bool requestIdFromText(const char* text, int64_t* out) {
+  mcp_json_value_t json = mcp_json_parse(text);
+  if (!json) {
+    ADD_FAILURE() << "could not parse " << text;
+    return false;
+  }
+  mcp_request_id_t* id = mcp_request_id_from_json(json);
+  mcp_json_free(json);
+  if (!id) {
+    return false;
+  }
+  EXPECT_EQ(mcp_request_id_get_type(*id), MCP_REQUEST_ID_TYPE_NUMBER);
+  *out = mcp_request_id_get_number(*id);
+  mcp_request_id_free(*id);
+  std::free(id);
+  return true;
+}
+
+bool progressTokenFromText(const char* text, int64_t* out) {
+  mcp_json_value_t json = mcp_json_parse(text);
+  if (!json) {
+    ADD_FAILURE() << "could not parse " << text;
+    return false;
+  }
+  mcp_progress_token_t* token = mcp_progress_token_from_json(json);
+  mcp_json_free(json);
+  if (!token) {
+    return false;
+  }
+  EXPECT_EQ(mcp_progress_token_get_type(*token),
+            MCP_PROGRESS_TOKEN_TYPE_NUMBER);
+  *out = mcp_progress_token_get_number(*token);
+  mcp_progress_token_free(*token);
+  std::free(token);
+  return true;
+}
+
+}  // namespace
+
+TEST_F(MCPJsonTest, EdgeCasesLargeNumbers) {
   int64_t large_num = 9223372036854775807LL;  // INT64_MAX
   auto id = mcp_request_id_create_number(large_num);
   auto json = mcp_request_id_to_json(&id);
   ASSERT_NE(json, nullptr);
-  EXPECT_EQ(static_cast<int64_t>(mcp_json_get_number(json)), large_num);
+  EXPECT_EQ(mcp_json_is_integer(json), MCP_TRUE);
+  int64_t read = 0;
+  ASSERT_EQ(mcp_json_get_int64(json, &read), MCP_TRUE);
+  EXPECT_EQ(read, large_num);
   mcp_json_free(json);
   mcp_request_id_free(id);
+}
+
+TEST_F(MCPJsonTest, LargeRequestIdsRoundTripExactly) {
+  for (int64_t value : kLargeNumbers) {
+    auto id = mcp_request_id_create_number(value);
+    auto json = mcp_request_id_to_json(&id);
+    ASSERT_NE(json, nullptr);
+
+    char* text = mcp_json_stringify(json);
+    ASSERT_NE(text, nullptr);
+    EXPECT_EQ(std::string(text), std::to_string(value));
+    std::free(text);
+
+    auto* back = mcp_request_id_from_json(json);
+    ASSERT_NE(back, nullptr) << value;
+    EXPECT_EQ(mcp_request_id_get_number(*back), value);
+    mcp_request_id_free(*back);
+    std::free(back);
+    mcp_json_free(json);
+    mcp_request_id_free(id);
+  }
+}
+
+TEST_F(MCPJsonTest, LargeRequestIdsParseExactly) {
+  for (int64_t value : kLargeNumbers) {
+    int64_t read = 0;
+    ASSERT_TRUE(requestIdFromText(std::to_string(value).c_str(), &read))
+        << value;
+    EXPECT_EQ(read, value);
+  }
+}
+
+TEST_F(MCPJsonTest, LargeProgressTokensParseAndRoundTripExactly) {
+  for (int64_t value : kLargeNumbers) {
+    int64_t read = 0;
+    ASSERT_TRUE(progressTokenFromText(std::to_string(value).c_str(), &read))
+        << value;
+    EXPECT_EQ(read, value);
+
+    auto token = mcp_progress_token_create_number(value);
+    auto json = mcp_progress_token_to_json(&token);
+    ASSERT_NE(json, nullptr);
+    auto* back = mcp_progress_token_from_json(json);
+    ASSERT_NE(back, nullptr) << value;
+    EXPECT_EQ(mcp_progress_token_get_number(*back), value);
+    mcp_progress_token_free(*back);
+    std::free(back);
+    mcp_json_free(json);
+    mcp_progress_token_free(token);
+  }
+}
+
+// A number that is not an int64_t is not taken as one, rather than
+// truncated or wrapped into a different id.
+TEST_F(MCPJsonTest, NumbersThatAreNotInt64IdsAreRefused) {
+  const char* not_ids[] = {
+      "9223372036854775808",   // INT64_MAX + 1
+      "18446744073709551615",  // UINT64_MAX
+      "-9223372036854775809",  // INT64_MIN - 1
+      "1e30", "1.5", "9007199254740994.0",  // a double past 2^53
+  };
+  for (const char* text : not_ids) {
+    int64_t read = 0;
+    EXPECT_FALSE(requestIdFromText(text, &read))
+        << text << " was taken as request id " << read;
+    EXPECT_FALSE(progressTokenFromText(text, &read))
+        << text << " was taken as progress token " << read;
+  }
+}
+
+// Numbers made as doubles still read as they did.
+TEST_F(MCPJsonTest, WholeDoublesStillReadAsIntegers) {
+  auto json = mcp_json_create_number(42.0);
+  EXPECT_EQ(mcp_json_is_integer(json), MCP_FALSE);
+  int64_t read = 0;
+  EXPECT_EQ(mcp_json_get_int64(json, &read), MCP_TRUE);
+  EXPECT_EQ(read, 42);
+  EXPECT_DOUBLE_EQ(mcp_json_get_number(json), 42.0);
+  mcp_json_free(json);
+
+  auto exact = mcp_json_create_int64(7);
+  EXPECT_DOUBLE_EQ(mcp_json_get_number(exact), 7.0);
+  mcp_json_free(exact);
 }
 
 TEST_F(MCPJsonTest, EdgeCasesInvalidJson) {
