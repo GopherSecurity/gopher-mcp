@@ -2477,6 +2477,17 @@ target_link_libraries(test_server_notification_delivery
 )
 add_test(NAME ServerNotificationDeliveryTest COMMAND test_server_notification_delivery)
 
+add_executable(test_client_answer_ownership integration/test_client_answer_ownership.cc)
+target_link_libraries(test_client_answer_ownership
+    gopher-mcp
+    gopher-mcp-event
+    gtest
+    gtest_main
+    gmock
+    Threads::Threads
+)
+add_test(NAME ClientAnswerOwnershipTest COMMAND test_client_answer_ownership)
+
 add_executable(test_stdio_server_push integration/test_stdio_server_push.cc)
 target_link_libraries(test_stdio_server_push
     gopher-mcp
