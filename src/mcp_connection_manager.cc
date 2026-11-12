@@ -1117,6 +1117,13 @@ void McpConnectionManager::onResponse(const jsonrpc::Response& response) {
   }
 }
 
+void McpConnectionManager::onResponseWithContext(
+    const jsonrpc::Response& response, MessageDispatchContext& context) {
+  if (protocol_callbacks_) {
+    protocol_callbacks_->onResponseWithContext(response, context);
+  }
+}
+
 void McpConnectionManager::onConnectionEvent(network::ConnectionEvent event) {
   // Connection events are raised from the connection's own callback loop,
   // which runs on the dispatcher thread. Anything else would mean a caller

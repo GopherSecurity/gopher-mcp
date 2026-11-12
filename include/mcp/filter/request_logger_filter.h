@@ -70,6 +70,8 @@ class RequestLoggerFilter : public network::NetworkFilterBase,
   void onNotificationWithContext(const jsonrpc::Notification& notification,
                                  MessageDispatchContext& context) override;
   void onResponse(const jsonrpc::Response& response) override;
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override;
   void onProtocolError(const Error& error) override;
 
   // network::Filter overrides
@@ -80,6 +82,7 @@ class RequestLoggerFilter : public network::NetworkFilterBase,
   void setNextCallbacks(JsonRpcProtocolFilter::MessageHandler* callbacks);
 
  private:
+  void logResponse(const jsonrpc::Response& response);
   // Logging shared by the context-free and context-carrying dispatch
   // entries, so the two can never drift.
   void logRequest(const jsonrpc::Request& request);

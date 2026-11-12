@@ -95,6 +95,16 @@ class JsonRpcProtocolFilter : public network::Filter {
       (void)context;
       onNotification(notification);
     }
+
+    /**
+     * A response, with where it came from. A server needs the origin to
+     * accept an answer to a question it asked only from the client it asked.
+     */
+    virtual void onResponseWithContext(const jsonrpc::Response& response,
+                                       MessageDispatchContext& context) {
+      (void)context;
+      onResponse(response);
+    }
   };
 
   /**

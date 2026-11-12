@@ -1865,7 +1865,11 @@ void StreamableHttpFilter::onResponse(const jsonrpc::Response& response) {
     return;
   }
   carried_ = Carried::Response;
-  mcp_callbacks_.onResponse(response);
+
+  // With the session and caller it came from: an answer settles only a
+  // question put to that same client.
+  DispatchContext context(*this);
+  mcp_callbacks_.onResponseWithContext(response, context);
 }
 
 void StreamableHttpFilter::onProtocolError(const Error& error) {
@@ -1882,6 +1886,11 @@ void StreamableHttpFilter::onRequestWithContext(const jsonrpc::Request& request,
 void StreamableHttpFilter::onNotificationWithContext(
     const jsonrpc::Notification& notification, MessageDispatchContext&) {
   onNotification(notification);
+}
+
+void StreamableHttpFilter::onResponseWithContext(
+    const jsonrpc::Response& response, MessageDispatchContext&) {
+  onResponse(response);
 }
 
 }  // namespace filter

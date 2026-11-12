@@ -108,6 +108,8 @@ class JsonRpcToProtocolBridge : public JsonRpcProtocolFilter::MessageHandler {
                             MessageDispatchContext& context) override;
   void onNotificationWithContext(const jsonrpc::Notification& notification,
                                  MessageDispatchContext& context) override;
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override;
 
  private:
   McpProtocolCallbacks& callbacks_;

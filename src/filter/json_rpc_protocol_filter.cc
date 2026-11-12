@@ -93,6 +93,11 @@ class ProtocolCallbackBridge : public JsonRpcProtocolFilter::MessageHandler {
     callbacks_.onNotificationWithContext(notification, context);
   }
 
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    callbacks_.onResponseWithContext(response, context);
+  }
+
  private:
   McpProtocolCallbacks& callbacks_;
 };
@@ -578,7 +583,8 @@ bool JsonRpcProtocolFilter::dispatchMessage(const json::JsonValue& json_val) {
       jsonrpc::Response response = json::from_json<jsonrpc::Response>(json_val);
       GOPHER_LOG_DEBUG("Calling handler_.onResponse");
       responses_received_++;
-      handler_.onResponse(response);
+      DispatchContextImpl context(*this);
+      handler_.onResponseWithContext(response, context);
     } else {
       // Invalid JSON-RPC message
       Error error;

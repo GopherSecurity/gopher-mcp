@@ -1446,8 +1446,18 @@ class HttpSseJsonRpcProtocolFilter
     }
   }
 
+  // A response is a client's answer to a question the server asked, and
+  // carries the session and caller it came from so that only the client
+  // asked can settle the question.
   void onResponse(const jsonrpc::Response& response) override {
-    mcp_callbacks_.onResponse(response);
+    DispatchContext context(*this);
+    mcp_callbacks_.onResponseWithContext(response, context);
+  }
+
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    (void)context;
+    onResponse(response);
   }
 
   // ===== StreamableHttpFilter::Host =====

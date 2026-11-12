@@ -182,6 +182,24 @@ void RequestLoggerFilter::onNotificationWithContext(
 }
 
 void RequestLoggerFilter::onResponse(const jsonrpc::Response& response) {
+  logResponse(response);
+  if (next_callbacks_) {
+    next_callbacks_->onResponse(response);
+  } else {
+    std::cout << "⚠️  [RequestLogger] No next handler registered!"
+              << std::endl;
+  }
+}
+
+void RequestLoggerFilter::onResponseWithContext(
+    const jsonrpc::Response& response, MessageDispatchContext& context) {
+  logResponse(response);
+  if (next_callbacks_) {
+    next_callbacks_->onResponseWithContext(response, context);
+  }
+}
+
+void RequestLoggerFilter::logResponse(const jsonrpc::Response& response) {
   // DEBUG TRACE
   std::cout << "\n🟢 [RequestLogger] onResponse() ENTRY" << std::endl;
   std::cout << "   ID: " << requestIdToString(response.id) << std::endl;
@@ -198,13 +216,6 @@ void RequestLoggerFilter::onResponse(const jsonrpc::Response& response) {
 
   std::cout << "✅ [RequestLogger] Response logged, propagating to next handler"
             << std::endl;
-
-  if (next_callbacks_) {
-    next_callbacks_->onResponse(response);
-  } else {
-    std::cout << "⚠️  [RequestLogger] No next handler registered!"
-              << std::endl;
-  }
 }
 
 void RequestLoggerFilter::onProtocolError(const Error& error) {

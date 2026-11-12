@@ -174,6 +174,12 @@ void JsonRpcToProtocolBridge::onNotificationWithContext(
   callbacks_.onNotificationWithContext(notification, context);
 }
 
+void JsonRpcToProtocolBridge::onResponseWithContext(
+    const jsonrpc::Response& response, MessageDispatchContext& context) {
+  GOPHER_LOG_DEBUG("JsonRpcToProtocolBridge::onResponseWithContext called");
+  callbacks_.onResponseWithContext(response, context);
+}
+
 void JsonRpcToProtocolBridge::onResponse(const jsonrpc::Response& response) {
   if (response.id.has_value()) {
     GOPHER_LOG_DEBUG("JsonRpcToProtocolBridge::onResponse called with id={}",

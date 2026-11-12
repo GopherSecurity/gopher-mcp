@@ -355,6 +355,14 @@ class EnhancedProtocolFilter : public network::Filter,
     mcp_callbacks_.onNotificationWithContext(notification, context);
   }
 
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    if (metrics_collector_) {
+      metrics_collector_->onResponse(response);
+    }
+    mcp_callbacks_.onResponseWithContext(response, context);
+  }
+
   void onProtocolError(const Error& error) override {
     // Track errors
     if (circuit_breaker_) {

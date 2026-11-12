@@ -232,6 +232,8 @@ class StreamableHttpFilter : public HttpCodecFilter::MessageCallbacks,
   void onRequest(const jsonrpc::Request& request) override;
   void onNotification(const jsonrpc::Notification& notification) override;
   void onResponse(const jsonrpc::Response& response) override;
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override;
   void onProtocolError(const Error& error) override;
 
   // The sub-filter builds its own context, which knows neither this

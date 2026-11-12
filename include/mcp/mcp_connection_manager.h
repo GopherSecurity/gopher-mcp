@@ -194,6 +194,16 @@ class McpProtocolCallbacks {
   }
 
   /**
+   * A response, with where it came from. A server needs the origin to
+   * accept an answer to a question it asked only from the client it asked.
+   */
+  virtual void onResponseWithContext(const jsonrpc::Response& response,
+                                     MessageDispatchContext& context) {
+    (void)context;
+    onResponse(response);
+  }
+
+  /**
    * Called when a response is received
    */
   virtual void onResponse(const jsonrpc::Response& response) = 0;
@@ -449,6 +459,8 @@ class McpConnectionManager : public McpProtocolCallbacks,
   void onRequest(const jsonrpc::Request& request) override;
   void onNotification(const jsonrpc::Notification& notification) override;
   void onResponse(const jsonrpc::Response& response) override;
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override;
   // Forward the per-message origin alongside the message so the application
   // layer can key sessions and route replies without ambient state.
   void onRequestWithContext(const jsonrpc::Request& request,

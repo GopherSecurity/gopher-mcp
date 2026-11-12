@@ -109,6 +109,17 @@ class ResponseStream {
   }
 
   /**
+   * The transport session the request this stream answers arrived in, kept
+   * for the same reason as the principal. A question asked down this stream
+   * is answered only from that session. Empty when the transport keeps no
+   * sessions.
+   */
+  const std::string& requestSession() const { return request_session_; }
+  void setRequestSession(const std::string& session) {
+    request_session_ = session;
+  }
+
+  /**
    * Be told, once, when the work behind this request is no longer wanted.
    *
    * The distinction from `alive` is the whole point. A client that goes
@@ -134,6 +145,7 @@ class ResponseStream {
 
  private:
   std::string request_principal_;
+  std::string request_session_;
 };
 
 using ResponseStreamPtr = std::shared_ptr<ResponseStream>;

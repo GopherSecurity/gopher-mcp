@@ -150,6 +150,8 @@ class MetricsFilter : public JsonRpcProtocolFilter::MessageHandler,
                             MessageDispatchContext& context) override;
   void onNotificationWithContext(const jsonrpc::Notification& notification,
                                  MessageDispatchContext& context) override;
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override;
 
   /** Chain to the next message handler */
   void setNextCallbacks(JsonRpcProtocolFilter::MessageHandler* callbacks);
@@ -158,6 +160,7 @@ class MetricsFilter : public JsonRpcProtocolFilter::MessageHandler,
   void getMetrics(ConnectionMetrics& snapshot) const;
 
  private:
+  void recordResponse(const jsonrpc::Response& response);
   friend class NetworkAdapter;
 
   void initializeMetricsState();
@@ -387,6 +390,21 @@ inline void MetricsFilter::onNotificationWithContext(
 }
 
 inline void MetricsFilter::onResponse(const jsonrpc::Response& response) {
+  recordResponse(response);
+  if (next_callbacks_) {
+    next_callbacks_->onResponse(response);
+  }
+}
+
+inline void MetricsFilter::onResponseWithContext(
+    const jsonrpc::Response& response, MessageDispatchContext& context) {
+  recordResponse(response);
+  if (next_callbacks_) {
+    next_callbacks_->onResponseWithContext(response, context);
+  }
+}
+
+inline void MetricsFilter::recordResponse(const jsonrpc::Response& response) {
   metrics_.responses_received++;
   recordActivity();
 
@@ -405,10 +423,6 @@ inline void MetricsFilter::onResponse(const jsonrpc::Response& response) {
   if (response.error.has_value()) {
     metrics_.errors_received++;
     checkErrorThreshold();
-  }
-
-  if (next_callbacks_) {
-    next_callbacks_->onResponse(response);
   }
 }
 

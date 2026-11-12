@@ -167,6 +167,23 @@ class CircuitBreakerFilter : public network::NetworkFilterBase,
 
   void onResponse(const jsonrpc::Response& response) override {
     std::lock_guard<std::mutex> lock(mutex_);
+    recordResponse(response);
+    if (next_callbacks_) {
+      next_callbacks_->onResponse(response);
+    }
+  }
+
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    std::lock_guard<std::mutex> lock(mutex_);
+    recordResponse(response);
+    if (next_callbacks_) {
+      next_callbacks_->onResponseWithContext(response, context);
+    }
+  }
+
+  // Called with mutex_ held.
+  void recordResponse(const jsonrpc::Response& response) {
 
     // TEMPORARY DEBUG: Verify filter is being called
     bool has_error = response.error.has_value();
@@ -214,11 +231,6 @@ class CircuitBreakerFilter : public network::NetworkFilterBase,
       }
 
       pending_requests_.erase(it);
-    }
-
-    // Forward response
-    if (next_callbacks_) {
-      next_callbacks_->onResponse(response);
     }
   }
 

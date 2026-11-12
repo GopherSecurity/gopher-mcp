@@ -158,6 +158,11 @@ class McpToJsonRpcAdapter
     callbacks_.onNotificationWithContext(notification, context);
   }
 
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    callbacks_.onResponseWithContext(response, context);
+  }
+
  private:
   McpProtocolCallbacks& callbacks_;
 };

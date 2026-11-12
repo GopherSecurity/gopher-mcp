@@ -49,6 +49,11 @@ class ProtocolDetectionJsonRpcCallbacks
     mcp_callbacks_.onNotificationWithContext(notification, context);
   }
 
+  void onResponseWithContext(const jsonrpc::Response& response,
+                             MessageDispatchContext& context) override {
+    mcp_callbacks_.onResponseWithContext(response, context);
+  }
+
  private:
   McpProtocolCallbacks& mcp_callbacks_;
 };
