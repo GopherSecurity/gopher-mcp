@@ -961,6 +961,9 @@ int main(int argc, char* argv[]) {
 #else
   signal(SIGINT, signal_handler);
   signal(SIGTERM, signal_handler);
+  // A client gone mid-write is that connection's problem, not a reason for
+  // the server to exit: the write fails with EPIPE instead.
+  signal(SIGPIPE, SIG_IGN);
 #endif
 
   // Parse command-line options
