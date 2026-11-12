@@ -30,6 +30,9 @@ namespace {
 
 using namespace std::chrono_literals;
 
+// A port that was free a moment ago. Another process can take it before the
+// server binds it, which happens later, in run(); the fixture tries again on
+// a new port when that happens.
 uint16_t pickPort() {
   int fd = ::socket(AF_INET, SOCK_STREAM, 0);
   sockaddr_in addr{};
@@ -132,6 +135,21 @@ std::string postRpc(const std::string& body) {
 class McpServerDeepNestingTest : public ::testing::Test {
  protected:
   void SetUp() override {
+    // The port is chosen before the server binds it, so it can be taken in
+    // between; start over on a new port rather than fail.
+    const int kAttempts = 5;
+    for (int attempt = 0; attempt < kAttempts; ++attempt) {
+      if (startServer()) {
+        return;
+      }
+      stopServer();
+    }
+    FAIL() << "the server did not come up on any of " << kAttempts
+           << " ports";
+  }
+
+  // Starts the server on a fresh port; true once it answers there.
+  bool startServer() {
     port_ = pickPort();
     server::McpServerConfig config;
     config.server_name = "deep-nesting-test-server";
@@ -140,15 +158,27 @@ class McpServerDeepNestingTest : public ::testing::Test {
     config.num_workers = 1;
     config.http_rpc_path = "/rpc";  // as the example server serves it
     server_ = server::createMcpServer(config);
-    ASSERT_NE(server_, nullptr);
+    if (!server_) {
+      return false;
+    }
     auto listened =
         server_->listen("http://127.0.0.1:" + std::to_string(port_));
-    ASSERT_TRUE(holds_alternative<std::nullptr_t>(listened));
+    if (!holds_alternative<std::nullptr_t>(listened)) {
+      return false;
+    }
     server_thread_ = std::thread([this]() { server_->run(); });
-    ASSERT_TRUE(waitForListener(port_));
+    if (!waitForListener(port_)) {
+      return false;
+    }
+    // Something listening is not necessarily this server: whoever took the
+    // port would answer too.
+    const std::string health = httpExchange(
+        port_,
+        "GET /health HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: close\r\n\r\n");
+    return health.find(" 200 ") != std::string::npos;
   }
 
-  void TearDown() override {
+  void stopServer() {
     if (server_) {
       server_->shutdown();
     }
@@ -157,6 +187,8 @@ class McpServerDeepNestingTest : public ::testing::Test {
     }
     server_.reset();
   }
+
+  void TearDown() override { stopServer(); }
 
   uint16_t port_ = 0;
   std::unique_ptr<server::McpServer> server_;
