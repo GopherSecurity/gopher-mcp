@@ -99,6 +99,9 @@ class IoSocketHandleImpl : public IoHandle {
   bool socket_v6only_;
   optional<int> domain_;
   event::FileEventPtr file_event_;
+  // Set once a write finds fd_ is not a socket (a stdio pipe), so writes
+  // stop trying socket calls on it.
+  bool not_a_socket_{false};
 };
 
 }  // namespace network

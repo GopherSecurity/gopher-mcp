@@ -27,6 +27,10 @@
 
 #include "mcp/network/address_impl.h"
 
+#if !defined(_WIN32) && !defined(MSG_NOSIGNAL)
+#define MSG_NOSIGNAL 0
+#endif
+
 namespace mcp {
 namespace network {
 
@@ -222,23 +226,43 @@ IoCallResult IoSocketHandleImpl::writev(const ConstRawSlice* slices,
     return IoCallResult::error(error);
   }
 #else
-  // Optimize single slice case
+  std::vector<iovec> iov(num_slices);
+  for (size_t i = 0; i < num_slices; ++i) {
+    iov[i].iov_base = const_cast<void*>(slices[i].mem_);
+    iov[i].iov_len = slices[i].len_;
+  }
+
+  // A socket is written with MSG_NOSIGNAL. Writing to one whose peer has
+  // reset it otherwise raises SIGPIPE, whose default action ends the
+  // process and every connection in it; with the flag the write fails with
+  // EPIPE, which the caller handles by closing just this connection.
+  // SO_NOSIGPIPE, where it exists, is set only on sockets this library
+  // creates, and Linux does not have it at all.
+  if (!not_a_socket_) {
+    msghdr msg;
+    std::memset(&msg, 0, sizeof(msg));
+    msg.msg_iov = iov.data();
+    msg.msg_iovlen = num_slices;
+    ssize_t sent = ::sendmsg(fd_, &msg, MSG_NOSIGNAL);
+    if (sent >= 0) {
+      return IoCallResult::success(static_cast<size_t>(sent));
+    }
+    const int error = getLastSocketError();
+    if (error != ENOTSOCK) {
+      return IoCallResult::error(error);
+    }
+    // A pipe (stdio), which takes no socket calls: written as a file from
+    // here on.
+    not_a_socket_ = true;
+  }
+
   if (num_slices == 1) {
-    // Use write() for pipes instead of send() to avoid ENOTSOCK error
-    // Pipes don't support socket operations like send()
     ssize_t result = ::write(fd_, slices[0].mem_, slices[0].len_);
     if (result >= 0) {
       return IoCallResult::success(static_cast<size_t>(result));
     } else {
       return IoCallResult::error(getLastSocketError());
     }
-  }
-
-  // Use writev for multiple slices
-  std::vector<iovec> iov(num_slices);
-  for (size_t i = 0; i < num_slices; ++i) {
-    iov[i].iov_base = const_cast<void*>(slices[i].mem_);
-    iov[i].iov_len = slices[i].len_;
   }
 
   ssize_t result = ::writev(fd_, iov.data(), static_cast<int>(num_slices));
