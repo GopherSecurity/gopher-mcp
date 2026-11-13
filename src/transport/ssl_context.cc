@@ -192,6 +192,13 @@ VoidResult SslContext::initialize(SSL_CTX* ctx,
     if (holds_alternative<Error>(result)) {
       return result;
     }
+  } else if (config.is_client && config.verify_peer) {
+    // With no CA named, a client trusts what the system trusts; with no
+    // CAs at all, checking would refuse every server there is.
+    if (SSL_CTX_set_default_verify_paths(ctx) != 1) {
+      return makeVoidError(Error{
+          0, "Failed to load the system's trusted CAs: " + getOpenSSLError()});
+    }
   }
 
   // Setup verification
@@ -420,6 +427,15 @@ std::string SslContextManager::generateCacheKey(
 
   for (const auto& protocol : config.protocols) {
     ss << "|" << protocol;
+  }
+
+  // Connections take their host and ALPN from the context's config, so
+  // two configs differing only there must not share a context: a context
+  // made for one host would check, and name, that host for every other.
+  ss << "|host=" << config.verify_hostname << "|sni=" << config.sni_hostname
+     << "|alpn=";
+  for (const auto& protocol : config.alpn_protocols) {
+    ss << protocol << ",";
   }
 
   return ss.str();

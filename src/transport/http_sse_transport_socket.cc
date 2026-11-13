@@ -112,8 +112,9 @@ HttpSseTransportSocket::createUnderlyingTransport() {
       SslContextConfig ssl_ctx_config;
       ssl_ctx_config.is_client =
           (config_.mode == HttpSseTransportSocketConfig::Mode::CLIENT);
-      ssl_ctx_config.verify_peer =
-          false;  // Default to no verification for flexibility
+      // A client checks the server it reaches unless told otherwise; a
+      // server asks clients for certificates only when configured to.
+      ssl_ctx_config.verify_peer = ssl_ctx_config.is_client;
       ssl_ctx_config.protocols = {"TLSv1.2", "TLSv1.3"};
       ssl_ctx_config.alpn_protocols = {
           "h2", "http/1.1"};  // Support HTTP/2 and HTTP/1.1
@@ -133,6 +134,9 @@ HttpSseTransportSocket::createUnderlyingTransport() {
         }
         if (ssl_cfg.sni_hostname.has_value()) {
           ssl_ctx_config.sni_hostname = ssl_cfg.sni_hostname.value();
+        }
+        if (ssl_cfg.verify_hostname.has_value()) {
+          ssl_ctx_config.verify_hostname = ssl_cfg.verify_hostname.value();
         }
         if (ssl_cfg.alpn_protocols.has_value()) {
           ssl_ctx_config.alpn_protocols = ssl_cfg.alpn_protocols.value();

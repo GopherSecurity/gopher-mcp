@@ -55,7 +55,10 @@ struct SslContextConfig {
   bool verify_peer{true};               // Verify peer certificate
   bool verify_peer_cert_chain{true};    // Verify full cert chain
   std::vector<std::string> verify_san;  // Expected Subject Alternative Names
-  std::string verify_hostname;          // Expected hostname for verification
+  // The host name or IP address the peer's certificate must be issued to.
+  // A client checking its peer sets it to the host it meant to reach;
+  // without it any certificate from a trusted CA would pass for any host.
+  std::string verify_hostname;
 
   // Protocol settings
   std::vector<std::string> protocols{"TLSv1.2",

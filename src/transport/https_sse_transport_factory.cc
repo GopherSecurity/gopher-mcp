@@ -91,6 +91,16 @@ void HttpsSseTransportFactory::hashKey(
       const auto& sni = ssl_config.sni_hostname.value();
       key.insert(key.end(), sni.begin(), sni.end());
     }
+    if (ssl_config.verify_hostname.has_value()) {
+      const auto& host = ssl_config.verify_hostname.value();
+      key.push_back('|');
+      key.insert(key.end(), host.begin(), host.end());
+    }
+    if (ssl_config.ca_cert_path.has_value()) {
+      const auto& ca = ssl_config.ca_cert_path.value();
+      key.push_back('|');
+      key.insert(key.end(), ca.begin(), ca.end());
+    }
   }
 }
 
@@ -171,6 +181,9 @@ Result<SslContextSharedPtr> HttpsSseTransportFactory::createSslContext(
     // Set SNI for client
     if (is_client && ssl.sni_hostname.has_value()) {
       ssl_config.sni_hostname = ssl.sni_hostname.value();
+    }
+    if (is_client && ssl.verify_hostname.has_value()) {
+      ssl_config.verify_hostname = ssl.verify_hostname.value();
     }
 
     // Set ALPN protocols

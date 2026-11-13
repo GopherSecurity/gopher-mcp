@@ -692,6 +692,23 @@ void SslTransportSocket::configureClientSsl() {
     GOPHER_LOG_DEBUG("WARNING: No SNI hostname configured!");
   }
 
+  // The certificate must be issued to the host this meant to reach, not
+  // merely by a trusted CA: an IP address is compared with the
+  // certificate's IP entries, a name with its DNS names.
+  if (config.verify_peer && !config.verify_hostname.empty()) {
+    const std::string& host = config.verify_hostname;
+    X509_VERIFY_PARAM* param = SSL_get0_param(ssl_);
+    const bool is_ip = X509_VERIFY_PARAM_set1_ip_asc(param, host.c_str()) == 1;
+    if (!is_ip) {
+      SSL_set_hostflags(ssl_, X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS);
+      if (SSL_set1_host(ssl_, host.c_str()) != 1) {
+        // verifyPeerCertificate checks the host again, so this cannot
+        // let a connection through unchecked.
+        GOPHER_LOG_ERROR("Could not set the host to verify: {}", host);
+      }
+    }
+  }
+
   // Enable session resumption
   SSL_set_session(
       ssl_, nullptr);  // Will attempt to resume if context has cached session
@@ -1087,8 +1104,30 @@ bool SslTransportSocket::verifyPeerCertificate() {
     return false;
   }
 
-  // Additional validation can be added here
-  // e.g., hostname validation, certificate pinning, etc.
+  // The handshake has already compared the certificate with the host, but
+  // that rests on configureClientSsl having set it; checked here too, so
+  // a connection whose host could not be set is refused, not let through.
+  const auto& config = ssl_context_->getConfig();
+  if (initial_role_ == InitialRole::Client && !config.verify_hostname.empty()) {
+    X509* peer = SSL_get1_peer_certificate(ssl_);
+    const std::string& host = config.verify_hostname;
+    bool matches = false;
+    if (peer) {
+      // -1 says host is not an IP address, so it is a name.
+      const int ip_match = X509_check_ip_asc(peer, host.c_str(), 0);
+      matches = ip_match == -1
+                    ? X509_check_host(peer, host.c_str(), host.size(),
+                                      X509_CHECK_FLAG_NO_PARTIAL_WILDCARDS,
+                                      nullptr) == 1
+                    : ip_match == 1;
+      X509_free(peer);
+    }
+    if (!matches) {
+      stats_->cert_verify_failed++;
+      handleSslError("Peer certificate is not issued to " + host);
+      return false;
+    }
+  }
 
   return true;
 }

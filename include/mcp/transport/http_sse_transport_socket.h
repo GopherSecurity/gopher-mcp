@@ -101,6 +101,9 @@ struct HttpSseTransportSocketConfig {
     optional<std::string> client_cert_path;
     optional<std::string> client_key_path;
     optional<std::string> sni_hostname;
+    // The host name or IP address the server's certificate must be issued
+    // to, when verify_peer is on. Client mode should always set it.
+    optional<std::string> verify_hostname;
     optional<std::vector<std::string>> alpn_protocols;
   };
   optional<SslConfig> ssl_config;
