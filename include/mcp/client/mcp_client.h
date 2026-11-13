@@ -113,6 +113,17 @@ struct McpClientConfig : public application::ApplicationBase::Config {
   bool auto_negotiate_transport = true;
   std::map<std::string, std::string> http_headers;
 
+  // TLS for https:// servers. The server's certificate must chain to the
+  // CAs in tls_ca_file (PEM), or to the system's trusted CAs when it is
+  // empty, and be issued to the host name or IP address in the URL.
+  std::string tls_ca_file;
+
+  // Accept any certificate an https:// server presents. Anyone on the
+  // network path can then pose as the server, read every request,
+  // http_headers included, and answer in its place. For testing against
+  // a server whose certificate cannot be checked; never in production.
+  bool tls_insecure_skip_verify = false;
+
   // Streamable HTTP endpoint path and the protocol revisions this client
   // is willing to speak over it.
   transport::StreamableHttpClientConfig streamable_http;
@@ -1111,6 +1122,9 @@ class McpClient : public application::ApplicationBase {
   // capabilities
   TransportType negotiateTransport(const std::string& uri);
   McpConnectionConfig createConnectionConfig(TransportType transport);
+  // How this client judges https:// servers' certificates, from its
+  // config; the same for the probes and for the connection itself.
+  ClientTlsPolicy tlsPolicy() const;
 
   /**
    * True when what the server speaks is to be found out by asking it

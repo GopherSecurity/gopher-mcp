@@ -38,6 +38,7 @@
 #include "mcp/http/http_async_client.h"
 #include "mcp/network/socket_interface.h"
 #include "mcp/protocol/modern_era.h"
+#include "mcp/transport/http_sse_transport_socket.h"
 
 namespace mcp {
 namespace client {
@@ -101,6 +102,30 @@ bool isInitializeAnswer(int status_code,
  * is invisible from outside the probe and would have stayed so.
  */
 bool probeRequiresTls(const std::string& url);
+
+/**
+ * How a client judges the servers it reaches over TLS.
+ *
+ * The certificate must chain to ca_file, or to the system's trusted CAs
+ * when that is empty, and be issued to the host the URL names. Turning
+ * verify_peer off accepts any certificate, so anyone on the network path
+ * can pose as the server and read what is sent to it.
+ */
+struct ClientTlsPolicy {
+  bool verify_peer{true};
+  std::string ca_file;
+};
+
+/**
+ * The TLS settings for a client connection to `authority`: host, optional
+ * port, an IPv6 address in brackets.
+ *
+ * One function for the probes and the connection they decide for, so that
+ * both judge a server's certificate the same way: a probe held to another
+ * standard would answer a question the connection never asks.
+ */
+transport::HttpSseTransportSocketConfig::SslConfig clientSslConfig(
+    const std::string& authority, const ClientTlsPolicy& tls);
 
 /**
  * What a probe found.
@@ -224,7 +249,8 @@ class ModernProbe : public TransportProbe {
               network::SocketInterface& socket_interface,
               std::string client_name,
               std::string client_version,
-              std::chrono::milliseconds timeout);
+              std::chrono::milliseconds timeout,
+              ClientTlsPolicy tls = ClientTlsPolicy());
   ~ModernProbe() override;
 
   void probe(const std::string& url, ProbeCallback done) override;
@@ -237,6 +263,7 @@ class ModernProbe : public TransportProbe {
   std::chrono::milliseconds timeout_;
   std::string client_name_;
   std::string client_version_;
+  ClientTlsPolicy tls_;
 
   std::unique_ptr<http::HttpAsyncClient> http_;
   event::TimerPtr deadline_;
@@ -263,7 +290,8 @@ class ClassicProbe : public TransportProbe {
                std::string protocol_version,
                std::string client_name,
                std::string client_version,
-               std::chrono::milliseconds timeout);
+               std::chrono::milliseconds timeout,
+               ClientTlsPolicy tls = ClientTlsPolicy());
   ~ClassicProbe() override;
 
   void probe(const std::string& url, ProbeCallback done) override;
@@ -279,6 +307,7 @@ class ClassicProbe : public TransportProbe {
   std::string protocol_version_;
   std::string client_name_;
   std::string client_version_;
+  ClientTlsPolicy tls_;
 
   std::unique_ptr<http::HttpAsyncClient> http_;
   event::TimerPtr deadline_;

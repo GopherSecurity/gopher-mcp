@@ -3073,7 +3073,8 @@ void McpClient::runTransportLadder(const std::string& uri) {
     modern_probe_.reset(
         new ModernProbe(*main_dispatcher_, *socket_interface_,
                         config_.client_name, config_.client_version,
-                        config_.streamable_http.fallback_probe_timeout));
+                        config_.streamable_http.fallback_probe_timeout,
+                        tlsPolicy()));
   }
 
   // The newest revision first, because it has no introduction to make:
@@ -3162,7 +3163,8 @@ void McpClient::discoverRevisionThenStart(const std::string& uri) {
     modern_probe_.reset(
         new ModernProbe(*main_dispatcher_, *socket_interface_,
                         config_.client_name, config_.client_version,
-                        config_.streamable_http.fallback_probe_timeout));
+                        config_.streamable_http.fallback_probe_timeout,
+                        tlsPolicy()));
   }
 
   modern_probe_->probe(uri, [this, uri](const ProbeResult& result) {
@@ -3185,7 +3187,7 @@ void McpClient::runClassicRung(const std::string& uri) {
   classic_probe_.reset(new ClassicProbe(
       *main_dispatcher_, *socket_interface_, config_.protocol_version,
       config_.client_name, config_.client_version,
-      config_.streamable_http.fallback_probe_timeout));
+      config_.streamable_http.fallback_probe_timeout, tlsPolicy()));
 
   classic_probe_->probe(uri, [this, uri](const ProbeResult& result) {
     if (result.verdict == ProbeResult::Verdict::Unreachable) {
@@ -3279,6 +3281,19 @@ void McpClient::handleMessageEndpoint(const std::string& endpoint) {
   settleConnect(VoidResult(nullptr));
 }
 
+ClientTlsPolicy McpClient::tlsPolicy() const {
+  ClientTlsPolicy tls;
+  tls.verify_peer = !config_.tls_insecure_skip_verify;
+  tls.ca_file = config_.tls_ca_file;
+  if (!tls.verify_peer) {
+    GOPHER_LOG_WARN(
+        "tls_insecure_skip_verify is set: any certificate is accepted from "
+        "{}, so anyone on the network path can pose as it",
+        current_uri_);
+  }
+  return tls;
+}
+
 // Create connection configuration
 McpConnectionConfig McpClient::createConnectionConfig(TransportType transport) {
   McpConnectionConfig config;
@@ -3331,16 +3346,8 @@ McpConnectionConfig McpClient::createConnectionConfig(TransportType transport) {
       if (is_https) {
         http_config.underlying_transport =
             transport::HttpSseTransportSocketConfig::UnderlyingTransport::SSL;
-        transport::HttpSseTransportSocketConfig::SslConfig ssl_cfg;
-        ssl_cfg.verify_peer = false;
-        ssl_cfg.alpn_protocols = std::vector<std::string>{"http/1.1"};
-        std::string sni_host = server_addr;
-        size_t colon_pos = sni_host.find(':');
-        if (colon_pos != std::string::npos) {
-          sni_host = sni_host.substr(0, colon_pos);
-        }
-        ssl_cfg.sni_hostname = mcp::make_optional(sni_host);
-        http_config.ssl_config = mcp::make_optional(ssl_cfg);
+        http_config.ssl_config =
+            mcp::make_optional(clientSslConfig(server_addr, tlsPolicy()));
       }
 
       config.http_sse_config = mcp::make_optional(http_config);
@@ -3394,16 +3401,8 @@ McpConnectionConfig McpClient::createConnectionConfig(TransportType transport) {
       if (is_https) {
         http_config.underlying_transport =
             transport::HttpSseTransportSocketConfig::UnderlyingTransport::SSL;
-        transport::HttpSseTransportSocketConfig::SslConfig ssl_cfg;
-        ssl_cfg.verify_peer = false;
-        ssl_cfg.alpn_protocols = std::vector<std::string>{"http/1.1"};
-        std::string sni_host = server_addr;
-        size_t colon_pos = sni_host.find(':');
-        if (colon_pos != std::string::npos) {
-          sni_host = sni_host.substr(0, colon_pos);
-        }
-        ssl_cfg.sni_hostname = mcp::make_optional(sni_host);
-        http_config.ssl_config = mcp::make_optional(ssl_cfg);
+        http_config.ssl_config =
+            mcp::make_optional(clientSslConfig(server_addr, tlsPolicy()));
       }
 
       config.http_sse_config = mcp::make_optional(http_config);

@@ -207,6 +207,37 @@ bool namesAModernVersion(const std::vector<std::string>& versions) {
 
 }  // namespace
 
+transport::HttpSseTransportSocketConfig::SslConfig clientSslConfig(
+    const std::string& authority, const ClientTlsPolicy& tls) {
+  // The host: what is between brackets for an IPv6 address, otherwise
+  // what comes before the port, after any user information.
+  std::string host = authority.substr(authority.rfind('@') == std::string::npos
+                                          ? 0
+                                          : authority.rfind('@') + 1);
+  if (!host.empty() && host[0] == '[') {
+    const size_t close = host.find(']');
+    host = host.substr(1, close == std::string::npos ? std::string::npos
+                                                     : close - 1);
+  } else {
+    const size_t colon = host.rfind(':');
+    if (colon != std::string::npos) {
+      host = host.substr(0, colon);
+    }
+  }
+
+  transport::HttpSseTransportSocketConfig::SslConfig ssl;
+  ssl.verify_peer = tls.verify_peer;
+  if (!tls.ca_file.empty()) {
+    ssl.ca_cert_path = mcp::make_optional(tls.ca_file);
+  }
+  ssl.alpn_protocols = std::vector<std::string>{"http/1.1"};
+  if (!host.empty()) {
+    ssl.sni_hostname = mcp::make_optional(host);
+    ssl.verify_hostname = mcp::make_optional(host);
+  }
+  return ssl;
+}
+
 /**
  * The client that carries a probe to this URL.
  *
@@ -217,7 +248,8 @@ bool namesAModernVersion(const std::vector<std::string>& versions) {
 std::unique_ptr<http::HttpAsyncClient> buildProbeClient(
     const std::string& url,
     event::Dispatcher& dispatcher,
-    network::SocketInterface& socket_interface) {
+    network::SocketInterface& socket_interface,
+    const ClientTlsPolicy& tls) {
   const bool secure = probeRequiresTls(url);
 
   std::unique_ptr<network::TransportSocketFactoryBase> factory;
@@ -226,34 +258,16 @@ std::unique_ptr<http::HttpAsyncClient> buildProbeClient(
     config.mode = transport::HttpSseTransportSocketConfig::Mode::CLIENT;
     config.underlying_transport =
         transport::HttpSseTransportSocketConfig::UnderlyingTransport::SSL;
-    transport::HttpSseTransportSocketConfig::SslConfig ssl;
     // Judged exactly as the connection this is deciding for will be
-    // judged. A probe held to a stricter standard than the connection
-    // that follows it answers a question nobody asked: it would refuse
-    // a certificate the real connection goes on to accept, and report
-    // that as this server speaking nothing.
-    //
-    // What that standard should be is a separate question, and not one
-    // to settle here by accident — this follows createConnectionConfig,
-    // and changing it means changing both together and on purpose.
-    ssl.verify_peer = false;
-    ssl.alpn_protocols = std::vector<std::string>{"http/1.1"};
-    // The host to present, taken from the URL between the scheme and
-    // whatever ends it.
+    // judged, by the same function: a probe held to another standard
+    // would refuse a server the connection accepts, or the reverse.
     const size_t host_start = 8;
-    size_t host_end = url.find('/', host_start);
+    size_t host_end = url.find_first_of("/?#", host_start);
     if (host_end == std::string::npos) {
       host_end = url.size();
     }
-    std::string host = url.substr(host_start, host_end - host_start);
-    const size_t colon = host.rfind(':');
-    if (colon != std::string::npos) {
-      host = host.substr(0, colon);
-    }
-    if (!host.empty()) {
-      ssl.sni_hostname = mcp::make_optional(host);
-    }
-    config.ssl_config = mcp::make_optional(ssl);
+    config.ssl_config = mcp::make_optional(
+        clientSslConfig(url.substr(host_start, host_end - host_start), tls));
     factory = transport::createHttpsSseTransportFactory(config, dispatcher);
   } else {
     factory.reset(new network::RawBufferTransportSocketFactory());
@@ -269,12 +283,14 @@ ModernProbe::ModernProbe(event::Dispatcher& dispatcher,
                          network::SocketInterface& socket_interface,
                          std::string client_name,
                          std::string client_version,
-                         std::chrono::milliseconds timeout)
+                         std::chrono::milliseconds timeout,
+                         ClientTlsPolicy tls)
     : dispatcher_(dispatcher),
       socket_interface_(socket_interface),
       timeout_(timeout),
       client_name_(std::move(client_name)),
-      client_version_(std::move(client_version)) {}
+      client_version_(std::move(client_version)),
+      tls_(std::move(tls)) {}
 
 ModernProbe::~ModernProbe() = default;
 
@@ -292,7 +308,7 @@ void ModernProbe::settle(const ProbeResult& result) {
 
 void ModernProbe::probe(const std::string& url, ProbeCallback done) {
   done_ = std::move(done);
-  http_ = buildProbeClient(url, dispatcher_, socket_interface_);
+  http_ = buildProbeClient(url, dispatcher_, socket_interface_, tls_);
 
   const std::string version = protocol::kProtocolVersion20260728;
 
@@ -373,13 +389,15 @@ ClassicProbe::ClassicProbe(event::Dispatcher& dispatcher,
                            std::string protocol_version,
                            std::string client_name,
                            std::string client_version,
-                           std::chrono::milliseconds timeout)
+                           std::chrono::milliseconds timeout,
+                           ClientTlsPolicy tls)
     : dispatcher_(dispatcher),
       socket_interface_(socket_interface),
       timeout_(timeout),
       protocol_version_(std::move(protocol_version)),
       client_name_(std::move(client_name)),
-      client_version_(std::move(client_version)) {}
+      client_version_(std::move(client_version)),
+      tls_(std::move(tls)) {}
 
 bool probeRequiresTls(const std::string& url) {
   // A question asked in plaintext of a server expecting TLS is not a
@@ -391,7 +409,7 @@ bool probeRequiresTls(const std::string& url) {
 
 void ClassicProbe::probe(const std::string& url, ProbeCallback done) {
   done_ = std::move(done);
-  http_ = buildProbeClient(url, dispatcher_, socket_interface_);
+  http_ = buildProbeClient(url, dispatcher_, socket_interface_, tls_);
 
   // The introduction, spelled the way this transport spells it: both
   // content types accepted, because a server may answer either with a
