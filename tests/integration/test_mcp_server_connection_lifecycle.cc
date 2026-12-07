@@ -45,6 +45,7 @@
 #include <stdexcept>
 #include <string>
 #include <thread>
+#include <vector>
 
 #include <gtest/gtest.h>
 #include <sys/socket.h>
@@ -641,6 +642,101 @@ TEST_F(McpServerIdleReadTimeoutTest, ActivePeerIsNotDropped) {
   // to close an otherwise-healthy connection.
   client->close();
   client.reset();
+}
+
+// Fixture variant that pins the server to a small session cap so the
+// at-capacity path in onNewConnection is easy to reach from a handful of
+// held-open TCP connections.
+class McpServerSessionCapacityTest : public McpServerConnectionLifecycleTest {
+ protected:
+  void customizeConfig(server::McpServerConfig& config) override {
+    // A small cap so a short burst of connections overflows it. The
+    // default 5-minute timeout stays in force, so no held session is
+    // reclaimed mid-test and the overflow connections are genuinely
+    // rejected rather than slotted into a swept-out seat.
+    config.max_sessions = 3;
+  }
+
+  // Read whatever the server sends on an accepted client within the
+  // budget, accumulating bytes until EOF or the budget elapses. A
+  // rejected client receives the 503 and then a FIN; an accepted client
+  // (which the server is holding open awaiting a request) yields nothing.
+  static std::string readWithin(network::IoHandle& handle,
+                                std::chrono::milliseconds budget) {
+    handle.setBlocking(false);
+    std::string out;
+    const auto deadline = std::chrono::steady_clock::now() + budget;
+    while (std::chrono::steady_clock::now() < deadline) {
+      OwnedBuffer buf;
+      auto r = handle.read(buf, /*max_length=*/4096);
+      if (r.ok()) {
+        if (*r == 0) {
+          break;  // EOF: server closed after flushing its response.
+        }
+        out.append(static_cast<const char*>(buf.linearize(buf.length())),
+                   buf.length());
+      } else if (!r.wouldBlock()) {
+        break;  // Peer gone.
+      }
+      std::this_thread::sleep_for(10ms);
+    }
+    return out;
+  }
+};
+
+// The observable contract of gopher-issue #1561 item 2: when the server is
+// at its session cap, a new HTTP connection must get a retryable 503 with a
+// Retry-After header and then be closed, instead of a silent TCP reset. We
+// open comfortably more connections than the cap (holding them all so none
+// is reclaimed), require the rejection path to have run, and then prove on
+// the wire that a rejected client read a well-formed 503.
+TEST_F(McpServerSessionCapacityTest, OverCapacityConnectionGets503) {
+  const auto& stats = server_->getServerStats();
+  const uint64_t base_rejected = stats.connections_rejected.load();
+
+  // Hold every connection open: a dropped one would free its seat and the
+  // next accept would succeed, so we would never reach the cap.
+  std::vector<network::IoHandlePtr> clients;
+  for (int i = 0; i < 10; ++i) {
+    auto c = openClient();
+    ASSERT_NE(c, nullptr) << "failed to open client #" << i;
+    clients.push_back(std::move(c));
+  }
+
+  // onNewConnection runs on the dispatcher thread; wait for the reject
+  // counter to move. With cap 3 and 10 held connections, several accepts
+  // overflow regardless of any stray session the readiness probe left.
+  const auto deadline = std::chrono::steady_clock::now() + 5s;
+  while (stats.connections_rejected.load() == base_rejected &&
+         std::chrono::steady_clock::now() < deadline) {
+    std::this_thread::sleep_for(10ms);
+  }
+  ASSERT_GT(stats.connections_rejected.load(), base_rejected)
+      << "no connection was rejected at capacity";
+
+  // Find a client that actually received the 503 on the wire and check it
+  // is framed the way a retrying client needs: a 503 status and a
+  // Retry-After header. Accepted clients return nothing (the server holds
+  // them open awaiting a request), so only the rejected ones carry bytes.
+  std::string response;
+  for (auto& c : clients) {
+    std::string bytes = readWithin(*c, 500ms);
+    if (bytes.find(" 503") != std::string::npos) {
+      response = bytes;
+      break;
+    }
+  }
+
+  ASSERT_FALSE(response.empty()) << "no client read a 503 off the socket";
+  EXPECT_NE(response.find("HTTP/1.1 503 Service Unavailable"), std::string::npos)
+      << "response was not a 503 status line: " << response;
+  EXPECT_NE(response.find("Retry-After:"), std::string::npos)
+      << "503 lacked a Retry-After header: " << response;
+
+  for (auto& c : clients) {
+    c->close();
+  }
+  clients.clear();
 }
 
 }  // namespace
