@@ -363,6 +363,9 @@ struct McpServerStats : public application::ApplicationStats {
   std::atomic<uint64_t> sessions_total{0};
   std::atomic<uint64_t> sessions_active{0};
   std::atomic<uint64_t> sessions_expired{0};
+  // Connections refused at accept time because the server was already at
+  // max_sessions capacity (answered with HTTP 503 + Retry-After).
+  std::atomic<uint64_t> connections_rejected{0};
 
   // Request metrics
   std::atomic<uint64_t> notifications_total{0};

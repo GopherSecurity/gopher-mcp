@@ -3867,8 +3867,42 @@ void McpServer::onNewConnection(network::ConnectionPtr&& connection) {
   auto session = session_manager_->createSession(conn_ptr);
 
   if (!session) {
-    // Max sessions reached - close connection
-    connection->close(network::ConnectionCloseType::NoFlush);
+    // Max sessions reached. onNewConnection is only ever reached on the
+    // HTTP+SSE listener path (stdio never goes through a listener), so the
+    // peer is an HTTP client that has just opened the TCP connection and is
+    // about to send its request. Rather than drop the socket silently --
+    // which a client sees as a connection reset and usually treats as a hard
+    // failure -- answer with a retryable HTTP 503 carrying Retry-After, then
+    // close. A well-behaved client can then back off and retry.
+    //
+    // The response is written as a complete, pre-framed HTTP/1.1 message: the
+    // HTTP codec filter's onWrite passes through any buffer already beginning
+    // with "HTTP/" without re-framing it (the same seam HttpRoutingFilter
+    // uses), and on a config-driven chain with no codec the raw bytes reach
+    // the transport directly. Either way the client receives valid HTTP.
+    //
+    // Close with FlushWrite, not NoFlush, so the queued response actually
+    // drains before the socket closes (NoFlush would discard it, leaving the
+    // client with the very reset we are trying to avoid).
+    static constexpr int kCapacityRetryAfterSeconds = 5;
+    const std::string body =
+        "{\"error\":\"server at maximum session capacity\"}";
+    std::string response;
+    response.reserve(160 + body.size());
+    response += "HTTP/1.1 503 Service Unavailable\r\n";
+    response +=
+        "Retry-After: " + std::to_string(kCapacityRetryAfterSeconds) + "\r\n";
+    response += "Content-Type: application/json\r\n";
+    response += "Content-Length: " + std::to_string(body.size()) + "\r\n";
+    response += "Connection: close\r\n";
+    response += "\r\n";
+    response += body;
+
+    OwnedBuffer response_buffer;
+    response_buffer.add(response);
+    connection->write(response_buffer, false);
+    connection->close(network::ConnectionCloseType::FlushWrite);
+    server_stats_.connections_rejected++;
     return;
   }
 
