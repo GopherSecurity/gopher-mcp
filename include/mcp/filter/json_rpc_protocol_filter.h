@@ -6,6 +6,7 @@
 #include "mcp/buffer.h"
 #include "mcp/event/event_loop.h"
 #include "mcp/filter/filter_context.h"
+#include "mcp/filter/message_size_limit.h"
 #include "mcp/json/json_bridge.h"
 #include "mcp/message_dispatch_context.h"
 #include "mcp/network/filter.h"
@@ -172,9 +173,10 @@ class JsonRpcProtocolFilter : public network::Filter {
    */
   void setUseFraming(bool use_framing);
 
-  // Largest message the filter accepts, in bytes. Matches the HTTP codec's
-  // body limit so HTTP bodies it lets through are not refused here.
-  static constexpr size_t kDefaultMaxMessageSize = 10 * 1024 * 1024;
+  // Largest message the filter accepts by default, in bytes: the SDK-wide
+  // message limit, which the HTTP codec also applies to bodies, so a body it
+  // lets through is not refused here.
+  static constexpr size_t kDefaultMaxMessageSize = kMaxMcpMessageSize;
 
   /**
    * Set the largest message the filter accepts

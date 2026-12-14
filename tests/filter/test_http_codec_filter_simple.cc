@@ -16,6 +16,7 @@
 
 #include "mcp/buffer.h"
 #include "mcp/event/libevent_dispatcher.h"
+#include "mcp/filter/message_size_limit.h"
 #if defined(__clang__)
 #pragma clang diagnostic push
 #pragma clang diagnostic ignored "-Wkeyword-macro"
@@ -33,8 +34,8 @@ namespace {
 
 using namespace std::chrono_literals;
 
-constexpr size_t kOversizedHttpBodyChunk = 16 * 1024 * 1024 + 1;
-constexpr size_t kMaxHttpBodySize = 16 * 1024 * 1024;
+constexpr size_t kOversizedHttpBodyChunk = kMaxMcpMessageSize + 1;
+constexpr size_t kMaxHttpBodySize = kMaxMcpMessageSize;
 constexpr char kBodyByte = 'x';
 
 // Simple request callbacks implementation

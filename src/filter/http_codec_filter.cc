@@ -18,6 +18,7 @@
 #include <map>
 #include <sstream>
 
+#include "mcp/filter/message_size_limit.h"
 #if MCP_HAS_LLHTTP
 #include "mcp/http/llhttp_parser.h"
 #endif
@@ -29,8 +30,10 @@ namespace mcp {
 namespace filter {
 
 namespace {
-constexpr size_t kMaxHttpBodyChunkSize = 16 * 1024 * 1024;
-constexpr size_t kMaxHttpBodySize = 16 * 1024 * 1024;
+// A body may not exceed the SDK-wide message limit, which the JSON-RPC filter
+// above this codec applies too.
+constexpr size_t kMaxHttpBodyChunkSize = kMaxMcpMessageSize;
+constexpr size_t kMaxHttpBodySize = kMaxMcpMessageSize;
 
 std::string toLowerHeaderName(std::string value) {
   std::transform(

@@ -442,6 +442,45 @@ TEST_F(JsonRpcProtocolFilterTest, EndStreamBodyOverLimitIsRefused) {
             processData(kRequestJson, true));
 }
 
+// A request padded with a string param to exactly `size` bytes.
+std::string requestOfSize(size_t size) {
+  const std::string head =
+      R"({"jsonrpc":"2.0","id":1,"method":"test","params":{"pad":")";
+  const std::string tail = R"("}})";
+  return head + std::string(size - head.size() - tail.size(), 'A') + tail;
+}
+
+/**
+ * The filter's default limit is the one the HTTP codec holds bodies to, so a
+ * body the codec lets through is never refused here.
+ */
+static_assert(JsonRpcProtocolFilter::kDefaultMaxMessageSize ==
+                  kMaxMcpMessageSize,
+              "JSON-RPC and HTTP body limits must match");
+
+/**
+ * A body of exactly the default limit, the largest the HTTP codec passes up,
+ * is taken.
+ */
+TEST_F(JsonRpcProtocolFilterTest, EndStreamBodyAtDefaultLimitIsAccepted) {
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(1);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(0);
+
+  EXPECT_EQ(network::FilterStatus::Continue,
+            processData(requestOfSize(kMaxMcpMessageSize), true));
+}
+
+/**
+ * One byte over the default limit is refused.
+ */
+TEST_F(JsonRpcProtocolFilterTest, EndStreamBodyOverDefaultLimitIsRefused) {
+  EXPECT_CALL(*callbacks_, onRequest(_)).Times(0);
+  EXPECT_CALL(*callbacks_, onProtocolError(_)).Times(1);
+
+  EXPECT_EQ(network::FilterStatus::StopIteration,
+            processData(requestOfSize(kMaxMcpMessageSize + 1), true));
+}
+
 /**
  * Newline-delimited messages within the limit, several to a read, all
  * arrive: the limit applies per message, not per read.
