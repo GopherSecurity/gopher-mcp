@@ -39,6 +39,16 @@ cmake -B build && cmake --build build
 ./build/examples/mcp/mcp_example_client --demo --quiet
 ```
 
+### Transport Auto-Detection (SSE vs. Streamable HTTP)
+
+In `examples/transport/mcp_client_sse_example.cc`, `McpClientConfig` (`auto_negotiate_transport = true`) selects the transport from the server URL:
+
+- `http://` or `https://` ending in `/sse` or `/events` uses HTTP/SSE
+- `http://` or `https://` with any other path (such as `/mcp`) uses Streamable HTTP
+- `stdio://` uses Stdio
+
+You can test the Streamable HTTP client path against a keyless public endpoint (for example, `https://healthvietnam.com/mcp`, 12 read-only clinical/nutrition tools under `CC BY 4.0` from [healthvietnam/healthvietnam.com](https://github.com/healthvietnam/healthvietnam.com)) or a local server using `/mcp`.
+
 ## Example Server Features
 
 The `mcp_example_server` demonstrates:
