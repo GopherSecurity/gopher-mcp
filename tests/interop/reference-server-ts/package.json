@@ -8,9 +8,9 @@
     "start": "node server.ts"
   },
   "dependencies": {
-    "@modelcontextprotocol/sdk": "1.30.0",
-    "express": "5.1.0",
-    "zod": "3.25.76"
+    "@modelcontextprotocol/sdk": "1.32.3",
+    "express": "5.3.0",
+    "zod": "4.6.7"
   },
   "engines": {
     "node": ">=22.6.0"
