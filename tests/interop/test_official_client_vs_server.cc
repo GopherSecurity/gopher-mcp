@@ -20,7 +20,7 @@
  * broken.
  *
  * Every scenario here is of the older era, and not by choice: the SDK
- * pinned in the driver (1.30.0, the newest published) tops out at
+ * pinned in the driver (1.32.3, the newest published) tops out at
  * 2025-11-25, so there is no implementation of the 2026-07-28 revision on
  * the other side to disagree with us. This server serves that revision by
  * default and the scenarios below go on passing, which is the evidence

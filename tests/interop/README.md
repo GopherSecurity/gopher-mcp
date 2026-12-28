@@ -78,7 +78,7 @@ configure.
 
 | | |
 |---|---|
-| `@modelcontextprotocol/sdk` | **1.30.0** |
+| `@modelcontextprotocol/sdk` | **1.32.3** |
 | Node | 22.6 or newer |
 
 The SDK version is pinned exactly — no `^`, no `~` — in **both**
