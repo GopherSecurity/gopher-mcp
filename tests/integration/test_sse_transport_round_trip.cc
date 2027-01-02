@@ -654,6 +654,154 @@ TEST_F(SseTransportRoundTripTest, PostCallbackRoutesResponseThroughSseStream) {
   });
 }
 
+// Keeps the stream a request would be answered on, and answers nothing
+// during the dispatch.
+class DeferringCallbacks : public RecordingCallbacks {
+ public:
+  void onRequestWithContext(const jsonrpc::Request& request,
+                            MessageDispatchContext& context) override {
+    requests_.push_back(request);
+    stream_ = context.beginResponseStream();
+  }
+
+  ResponseStreamPtr stream_;
+};
+
+// A POST to /callback/{id} can be answered after its dispatch is over, on
+// the event stream it names. Before, there was nowhere to put such an answer
+// and every deferred handler was refused on this transport.
+TEST_F(SseTransportRoundTripTest, CallbackRequestCanBeAnsweredLater) {
+  DeferringCallbacks callbacks;
+  std::unique_ptr<network::ServerConnection> sse_conn;
+  std::unique_ptr<network::ServerConnection> post_conn;
+  network::IoHandlePtr sse_peer;
+  network::IoHandlePtr post_peer;
+  std::shared_ptr<stream_info::StreamInfo> sse_info;
+  std::shared_ptr<stream_info::StreamInfo> post_info;
+  std::shared_ptr<filter::HttpSseFilterChainFactory> factory;
+
+  executeInDispatcher([&]() {
+    auto h = makeHarness(callbacks);
+    sse_conn = std::move(h.conn);
+    sse_peer = std::move(h.peer);
+    sse_info = std::move(h.stream_info);
+    factory = std::move(h.factory);
+    writeClientBytes(*sse_peer,
+                     "GET /sse HTTP/1.1\r\nHost: localhost\r\n"
+                     "Accept: text/event-stream\r\n\r\n");
+  });
+  const std::string opened = drainPeer(*sse_peer);
+  std::smatch match;
+  ASSERT_TRUE(std::regex_search(opened, match, std::regex(R"(callback/(\w+))")))
+      << opened;
+  const std::string session_id = match[1].str();
+
+  const std::string body = R"({"jsonrpc":"2.0","id":7,"method":"tools/list"})";
+  executeInDispatcher([&]() {
+    auto extra = makeConnectionForFactory(factory);
+    post_conn = std::move(extra.conn);
+    post_peer = std::move(extra.peer);
+    post_info = std::move(extra.stream_info);
+    writeClientBytes(*post_peer, "POST /callback/" + session_id +
+                                     " HTTP/1.1\r\nHost: localhost\r\n"
+                                     "Content-Type: application/json\r\n"
+                                     "Content-Length: " +
+                                     std::to_string(body.size()) + "\r\n\r\n" +
+                                     body);
+  });
+  EXPECT_EQ(202, statusOf(drainPeer(*post_peer)));
+
+  // The POST connection is gone before the answer is ready.
+  int cancelled_answered = 0;
+  executeInDispatcher([&]() {
+    ASSERT_EQ(1u, callbacks.requests_.size());
+    ASSERT_NE(nullptr, callbacks.stream_);
+    EXPECT_TRUE(callbacks.stream_->alive());
+    EXPECT_TRUE(
+        callbacks.stream_->onCancelled([&]() { ++cancelled_answered; }));
+    post_conn->close(network::ConnectionCloseType::NoFlush);
+    post_conn.reset();
+    jsonrpc::Response response;
+    response.jsonrpc = "2.0";
+    response.id = make_request_id(7);
+    response.error = mcp::make_optional(Error(-32000, "answered later"));
+    EXPECT_FALSE(
+        holds_alternative<Error>(callbacks.stream_->sendResponse(response)));
+    // One request, one answer.
+    EXPECT_FALSE(callbacks.stream_->alive());
+    EXPECT_TRUE(
+        holds_alternative<Error>(callbacks.stream_->sendResponse(response)));
+  });
+  const std::string answered = drainPeer(*sse_peer);
+  EXPECT_NE(answered.find("data: "), std::string::npos) << answered;
+  EXPECT_NE(answered.find("answered later"), std::string::npos) << answered;
+  EXPECT_EQ(answered.find("answered later"), answered.rfind("answered later"));
+
+  // The client leaves while an answer is still being prepared, and the
+  // server itself goes before the handler lets go of the stream.
+  ResponseStreamPtr late;
+  int cancelled_late = 0;
+  executeInDispatcher([&]() {
+    auto extra = makeConnectionForFactory(factory);
+    post_conn = std::move(extra.conn);
+    post_peer = std::move(extra.peer);
+    post_info = std::move(extra.stream_info);
+    writeClientBytes(*post_peer, "POST /callback/" + session_id +
+                                     " HTTP/1.1\r\nHost: localhost\r\n"
+                                     "Content-Type: application/json\r\n"
+                                     "Content-Length: " +
+                                     std::to_string(body.size()) + "\r\n\r\n" +
+                                     body);
+  });
+  EXPECT_EQ(202, statusOf(drainPeer(*post_peer)));
+  executeInDispatcher([&]() {
+    late = std::move(callbacks.stream_);
+    ASSERT_NE(nullptr, late);
+    // Both observers of the open request hear of it, once. The request
+    // already answered does not.
+    EXPECT_TRUE(late->onCancelled([&]() {
+      ++cancelled_late;
+      EXPECT_FALSE(late->alive());
+    }));
+    EXPECT_TRUE(late->onCancelled([&]() { ++cancelled_late; }));
+    factory->sseRegistry().removeConnection(sse_conn.get());
+    factory->sseRegistry().removeSession(session_id);
+    EXPECT_EQ(2, cancelled_late);
+    EXPECT_EQ(0, cancelled_answered);
+    EXPECT_FALSE(late->onCancelled([]() {}));
+    EXPECT_FALSE(late->alive());
+    EXPECT_TRUE(holds_alternative<Error>(
+        late->sendResponse(jsonrpc::Response::make_error(
+            make_request_id(7), Error(-32000, "too late")))));
+    post_conn->close(network::ConnectionCloseType::NoFlush);
+    post_conn.reset();
+  });
+
+  // A callback naming a stream that is gone has nowhere to be answered.
+  const size_t seen = callbacks.requests_.size();
+  executeInDispatcher([&]() {
+    auto extra = makeConnectionForFactory(factory);
+    post_conn = std::move(extra.conn);
+    post_peer = std::move(extra.peer);
+    post_info = std::move(extra.stream_info);
+    writeClientBytes(*post_peer, "POST /callback/" + session_id +
+                                     " HTTP/1.1\r\nHost: localhost\r\n"
+                                     "Content-Type: application/json\r\n"
+                                     "Content-Length: " +
+                                     std::to_string(body.size()) + "\r\n\r\n" +
+                                     body);
+  });
+  drainPeer(*post_peer);
+  executeInDispatcher([&]() {
+    EXPECT_EQ(seen + 1, callbacks.requests_.size());
+    EXPECT_EQ(nullptr, callbacks.stream_);
+    post_conn->close(network::ConnectionCloseType::NoFlush);
+    post_conn.reset();
+  });
+  closeOnDispatcher(std::move(sse_conn), std::move(factory));
+  executeInDispatcher([&]() { EXPECT_FALSE(late->alive()); });
+}
+
 }  // namespace
 }  // namespace integration
 }  // namespace mcp

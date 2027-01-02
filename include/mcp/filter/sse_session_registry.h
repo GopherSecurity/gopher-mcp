@@ -6,8 +6,10 @@
 #include <cstdint>
 #include <functional>
 #include <map>
+#include <memory>
 #include <string>
 #include <utility>
+#include <vector>
 
 #include "mcp/event/event_loop.h"
 #include "mcp/network/connection.h"
@@ -46,7 +48,8 @@ namespace filter {
  *     worker-thread model fails loudly instead of silently corrupting
  *     the map.
  */
-class SseSessionRegistry {
+class SseSessionRegistry
+    : public std::enable_shared_from_this<SseSessionRegistry> {
  public:
   explicit SseSessionRegistry(event::Dispatcher& dispatcher);
 
@@ -103,6 +106,16 @@ class SseSessionRegistry {
                     const std::string& json_data,
                     const network::Connection* writing_connection = nullptr);
 
+  // What to run when one session's stream closes. Owned by whoever wants to
+  // know: the registry keeps only a weak reference, so letting go of it is
+  // all it takes to stop listening. Run once, on the dispatcher thread, after
+  // the session is gone.
+  using CloseObservers = std::vector<std::function<void()>>;
+
+  // Returns false if the session is already gone; nothing runs then.
+  bool watchSession(const std::string& session_id,
+                    const std::shared_ptr<CloseObservers>& observers);
+
   // Test / introspection: current session count. Asserts dispatcher
   // thread to match the rest of the API.
   size_t sessionCount() const;
@@ -114,7 +127,11 @@ class SseSessionRegistry {
   struct SessionEntry {
     network::Connection* connection{nullptr};
     StreamWriter writer;
+    std::vector<std::weak_ptr<CloseObservers>> watchers;
   };
+
+  // Tell everyone who asked that this session, already erased, has closed.
+  void notifyClosed(const std::string& session_id, const SessionEntry& entry);
 
   event::Dispatcher& dispatcher_;
   std::map<std::string, SessionEntry> sessions_;
