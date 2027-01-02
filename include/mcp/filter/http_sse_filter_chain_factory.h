@@ -496,7 +496,7 @@ class HttpSseFilterChainFactory : public network::FilterChainFactory {
   // so each McpServer instance has an isolated registry and lifetime is
   // bounded by the factory, not process lifetime. Mutable because
   // createFilterChain is const on the base class.
-  mutable std::unique_ptr<SseSessionRegistry> sse_registry_;
+  mutable std::shared_ptr<SseSessionRegistry> sse_registry_;
 
   // Exchanges handed over by connections that died with work still in
   // progress. Lives here rather than on a connection for the obvious

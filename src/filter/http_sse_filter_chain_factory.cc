@@ -125,6 +125,80 @@ static std::string nextStreamableHttpSessionId() {
   return "streamable_" + std::to_string(next_id.fetch_add(1));
 }
 
+/**
+ * The answer to one request received on POST /callback/{id}, written to the
+ * event stream registered under that id.
+ *
+ * Holds the id and not the connection: the client may be gone by the time
+ * the answer is ready, and the registry is what knows. The registry itself
+ * is held weakly, since a handler can outlive the server it answers for.
+ */
+class EventStreamAnswer : public ResponseStream {
+ public:
+  EventStreamAnswer(std::weak_ptr<SseSessionRegistry> registry,
+                    std::string session_id)
+      : registry_(std::move(registry)), session_id_(std::move(session_id)) {}
+
+  VoidResult sendNotification(
+      const jsonrpc::Notification& notification) override {
+    return write(json::to_json(notification).toString());
+  }
+
+  VoidResult sendRequest(const jsonrpc::Request& request) override {
+    return write(json::to_json(request).toString());
+  }
+
+  VoidResult sendResponse(const jsonrpc::Response& response) override {
+    auto sent = write(json::to_json(response).toString());
+    answered_ = true;
+    // The request is over: the stream closing later cancels nothing.
+    observers_.reset();
+    return sent;
+  }
+
+  bool alive() const override {
+    auto registry = registry_.lock();
+    return !answered_ && registry && registry->hasSession(session_id_);
+  }
+
+  // The answer has only this stream to go to, and the client cannot come
+  // back to it, so the stream closing ends the request.
+  bool onCancelled(std::function<void()> observer) override {
+    if (!observer || !alive()) {
+      return false;
+    }
+    if (!observers_) {
+      auto observers = std::make_shared<SseSessionRegistry::CloseObservers>();
+      auto registry = registry_.lock();
+      if (!registry || !registry->watchSession(session_id_, observers)) {
+        return false;
+      }
+      observers_ = std::move(observers);
+    }
+    observers_->push_back(std::move(observer));
+    return true;
+  }
+
+ private:
+  VoidResult write(const std::string& message) {
+    if (answered_) {
+      return makeVoidError(
+          Error(jsonrpc::INTERNAL_ERROR, "the request was already answered"));
+    }
+    auto registry = registry_.lock();
+    if (!registry || !registry->sendResponse(session_id_, message)) {
+      return makeVoidError(Error(jsonrpc::INTERNAL_ERROR,
+                                 "response dropped: event stream is gone"));
+    }
+    return makeVoidSuccess();
+  }
+
+  std::weak_ptr<SseSessionRegistry> registry_;
+  const std::string session_id_;
+  std::shared_ptr<SseSessionRegistry::CloseObservers> observers_;
+  bool answered_ = false;
+};
+
 class HttpSseJsonRpcProtocolFilter
     : public network::Filter,
       public HttpCodecFilter::MessageCallbacks,
@@ -1314,6 +1388,23 @@ class HttpSseJsonRpcProtocolFilter
       return makeVoidSuccess();
     }
 
+    /**
+     * A POST to /callback/{id} is answered on the event stream it names,
+     * which stays open after this dispatch is over. That makes it a place
+     * an answer can go later, unlike the POST itself.
+     */
+    ResponseStreamPtr beginResponseStream() override {
+      if (exchange_ || !parent_.sse_registry_ || !parent_.server_mode_ ||
+          !parent_.server_mode_->isCallbackProxy() ||
+          !parent_.sse_registry_->hasSession(
+              parent_.sse_callback_session_id_)) {
+        return nullptr;
+      }
+      return std::make_shared<EventStreamAnswer>(
+          parent_.sse_registry_->shared_from_this(),
+          parent_.sse_callback_session_id_);
+    }
+
     const std::string& principal() const override {
       return parent_.security_.principal;
     }
@@ -2214,7 +2305,7 @@ HttpSseFilterChainFactory::HttpSseFilterChainFactory(
       rpc_path_(rpc_path),
       external_url_(external_url) {}
 
-// Out-of-line destructor so the unique_ptr<SseSessionRegistry> member
+// Out-of-line destructor so the shared_ptr<SseSessionRegistry> member
 // can see the complete type from this translation unit.
 HttpSseFilterChainFactory::~HttpSseFilterChainFactory() = default;
 

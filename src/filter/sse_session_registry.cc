@@ -3,6 +3,7 @@
 
 #include "mcp/filter/sse_session_registry.h"
 
+#include <algorithm>
 #include <cassert>
 
 #include "mcp/buffer.h"
@@ -39,15 +40,55 @@ std::string SseSessionRegistry::registerSession(network::Connection* connection,
 void SseSessionRegistry::removeSession(const std::string& session_id) {
   assert(dispatcher_.isThreadSafe() &&
          "SseSessionRegistry::removeSession off-dispatcher-thread");
-  if (sessions_.erase(session_id) > 0) {
-    GOPHER_LOG_INFO("SSE session removed: {} (total={})", session_id,
+  auto it = sessions_.find(session_id);
+  if (it != sessions_.end()) {
+    // The caller's id may live in the entry's own key.
+    const std::string closed_id = it->first;
+    const SessionEntry closed = std::move(it->second);
+    sessions_.erase(it);
+    GOPHER_LOG_INFO("SSE session removed: {} (total={})", closed_id,
                     sessions_.size());
-    // Notify after the entry is gone so the observer cannot route a
-    // message into the half-closed stream by calling back into us.
-    if (session_closed_callback_) {
-      session_closed_callback_(session_id);
+    notifyClosed(closed_id, closed);
+  }
+}
+
+void SseSessionRegistry::notifyClosed(const std::string& session_id,
+                                      const SessionEntry& entry) {
+  // The entry is already gone, so an observer cannot route a message into
+  // the half-closed stream by calling back into us.
+  for (const auto& watcher : entry.watchers) {
+    if (auto observers = watcher.lock()) {
+      // Taken first: an observer may drop or add to the list it is in.
+      const CloseObservers pending = std::move(*observers);
+      observers->clear();
+      for (const auto& observer : pending) {
+        observer();
+      }
     }
   }
+  if (session_closed_callback_) {
+    session_closed_callback_(session_id);
+  }
+}
+
+bool SseSessionRegistry::watchSession(
+    const std::string& session_id,
+    const std::shared_ptr<CloseObservers>& observers) {
+  assert(dispatcher_.isThreadSafe() &&
+         "SseSessionRegistry::watchSession off-dispatcher-thread");
+  auto it = sessions_.find(session_id);
+  if (it == sessions_.end()) {
+    return false;
+  }
+  // A stream can carry many requests; forget the ones already over.
+  auto& watchers = it->second.watchers;
+  watchers.erase(std::remove_if(watchers.begin(), watchers.end(),
+                                [](const std::weak_ptr<CloseObservers>& held) {
+                                  return held.expired();
+                                }),
+                 watchers.end());
+  watchers.push_back(observers);
+  return true;
 }
 
 void SseSessionRegistry::removeConnection(network::Connection* connection) {
@@ -56,20 +97,20 @@ void SseSessionRegistry::removeConnection(network::Connection* connection) {
   if (!connection) {
     return;
   }
+  // All taken out before anyone is told, since an observer may call back in.
+  std::vector<std::pair<std::string, SessionEntry>> closed;
   for (auto it = sessions_.begin(); it != sessions_.end();) {
     if (it->second.connection == connection) {
-      const std::string session_id = it->first;
+      closed.emplace_back(it->first, std::move(it->second));
       it = sessions_.erase(it);
-      GOPHER_LOG_INFO("SSE session removed on connection close: {} (total={})",
-                      session_id, sessions_.size());
-      // Erase before notifying so the observer cannot route a message
-      // into the closing stream by calling back into us.
-      if (session_closed_callback_) {
-        session_closed_callback_(session_id);
-      }
     } else {
       ++it;
     }
+  }
+  for (const auto& entry : closed) {
+    GOPHER_LOG_INFO("SSE session removed on connection close: {} (total={})",
+                    entry.first, sessions_.size());
+    notifyClosed(entry.first, entry.second);
   }
 }
 
